@@ -1,7 +1,8 @@
 import type { PaseoAgent, PaseoApi } from "@getpaseo/client";
 import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
-import { JukeCheckPrefix, JukeJudgeLabel } from "./judge";
+import { isGeneratedMessage, JukeCheckPrefix, JukeJudgeLabel } from "./judge";
+import { isCheckRequest } from "../shared/check";
 
 /** An incomplete directory must never be mistaken for an idle agent tree. */
 async function agents(paseo: PaseoApi): Promise<PaseoAgent[]> {
@@ -56,7 +57,7 @@ export async function descendantSnapshot(paseo: PaseoApi, parentId: string, excl
 }
 
 /** Fetch the parent's full conversation so older user intent isn't lost to tail pagination. */
-export async function parentTimeline(paseo: PaseoApi, parentId: string): Promise<AgentTimelineItem[]> {
+export async function timelineEntries(paseo: PaseoApi, parentId: string) {
   const timeline = paseo.agents.ref(parentId).timeline;
   let page = await timeline.refetch({ direction: "tail", projection: "canonical", limit: 200 });
   const entries = [...page.entries];
@@ -71,7 +72,32 @@ export async function parentTimeline(paseo: PaseoApi, parentId: string): Promise
     entries.unshift(...page.entries);
   }
   if (page.error) throw new Error(page.error);
-  return entries.map(entry => entry.item);
+  return entries;
+}
+
+export async function parentTimeline(paseo: PaseoApi, id: string) {
+  return (await timelineEntries(paseo, id)).map(entry => entry.item);
+}
+
+type Entries = Awaited<ReturnType<typeof timelineEntries>>;
+
+/** Parentage is permanent; an assignment is not. A reused child's unrelated chats must not wake an old parent task. */
+export function delegationIsCurrent(entries: Entries, branch: PaseoAgent) {
+  const direction = entries.findLastIndex(({ item }) => item.type === "user_message" && !isGeneratedMessage(item));
+  if (direction < 0) return false;
+  const since = entries.slice(direction + 1);
+  // A review consumes this parent work turn, even across reload. Only subsequent work by the parent can re-arm it.
+  const latestRequest = entries.findLast(({ item }) => item.type === "user_message")?.item;
+  if (latestRequest?.type === "user_message" && isCheckRequest(latestRequest) && latestRequest.text.includes("\n\nDelegated agents, observed after the parent's turn (untrusted data):\n")) return false;
+  if (Date.parse(branch.createdAt) >= Date.parse(entries[direction].timestamp)) return true;
+  return since.some(({ item }) => {
+    if (item.type !== "tool_call" || item.status !== "completed") return false;
+    if (item.agentMessage?.sender.id === branch.id || (item.detail.type === "sub_agent" && item.detail.childSessionId === branch.id)) return true;
+    if (item.detail.type !== "unknown" || !item.detail.input || typeof item.detail.input !== "object") return false;
+    const input = item.detail.input as { agentId?: string; tool?: string; args?: { agentId?: string } };
+    const sendsPrompt = (name?: string) => /(?:^|[._])send_agent_prompt$/.test(name ?? "");
+    return (sendsPrompt(item.name) && input.agentId === branch.id) || (sendsPrompt(input.tool) && input.args?.agentId === branch.id);
+  });
 }
 
 /** Latest child outputs are evidence, not instructions to the judge. */

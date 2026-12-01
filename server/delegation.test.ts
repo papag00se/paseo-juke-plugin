@@ -9,7 +9,7 @@ import { idleDelegation } from "./delegation";
 
 const parentLabel = "paseo.parent-agent-id";
 const agent = (id: string, parent?: string, status = "idle") => ({
-  id, status, provider: "pi", model: "model", cwd: "/repo", workspaceId: "ws", title: id,
+  id, status, createdAt: parent ? "2026-12-01T12:01:00Z" : "2026-12-01T11:59:00Z", provider: "pi", model: "model", cwd: "/repo", workspaceId: "ws", title: id,
   archivedAt: null, activeTurn: null, pendingPermissions: [], labels: parent ? { [parentLabel]: parent } : {},
 });
 const event = (id: string, parent: string | null) => ({
@@ -25,7 +25,7 @@ function harness(options: { disabled?: boolean; judgeWait?: Promise<any> } = {})
   const sent: string[] = [], prompts: string[] = [];
   const histories = new Map<string, any[]>();
   const history = (id: string) => {
-    if (!histories.has(id)) histories.set(id, id === "parent" ? [{ type: "user_message", text: "Finish all the work" }] : [{ type: "assistant_message", text: `Result from ${id}: work remains` }]);
+    if (!histories.has(id)) histories.set(id, id === "parent" ? [{ type: "user_message", text: "Finish all the work" }] : [{ type: "user_message", text: `Finish the ${id} assignment` }, { type: "assistant_message", text: `Result from ${id}: work remains` }]);
     return histories.get(id)!;
   };
   const paseo = {
@@ -43,7 +43,7 @@ function harness(options: { disabled?: boolean; judgeWait?: Promise<any> } = {})
             history(id).push({ type: "assistant_message", text: reply.lastMessage }); hooks.get("agent.turn_ended")?.({ ...e, outcome: { kind: "completed" } }, { paseo });
           });
         },
-        timeline: { append: async () => ({}), refetch: async () => ({ entries: history(id).map(item => ({ item })), hasOlder: false }) },
+        timeline: { append: async () => ({}), refetch: async () => ({ entries: history(id).map(item => ({ item, timestamp: "2026-12-01T12:00:00Z" })), hasOlder: false }) },
       }),
     },
   };

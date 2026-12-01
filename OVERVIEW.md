@@ -1,4 +1,4 @@
-Juke checks whether an agent stopped before finishing authorized work. It sends a visible verdict request into the agent’s existing conversation. A valid finding under an enabled check produces a separate, cancellable nudge. When the verdict says to leave the agent alone, Juke sends nothing further.
+Juke checks whether an agent stopped before finishing authorized work. It sends a verdict request into the agent’s existing conversation. The Juke client hides its own request and folds confirmed verdicts into an expandable row. A valid finding under an enabled check produces a separate, cancellable nudge. When the verdict says to leave the agent alone, Juke sends nothing further.
 
 Juke requires Paseo 0.14 through 0.16. Automatic assessment is on by default for top-level agents. In settings you can pause it, include subagents, turn individual checks off, edit the verdict instructions, or change the nudge delay. Role Orchestrator roles can opt in to checking the whole request, even for child roles. Per-agent pause and resume commands are also available.
 

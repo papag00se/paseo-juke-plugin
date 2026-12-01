@@ -2,11 +2,12 @@ import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import { z } from "zod";
 import { JukeIds, Jukes, type JukeId } from "../shared/jukes";
 import { DefaultJudgePrompt } from "../shared/prompt";
+import { JukeCheckPrefix } from "../shared/check";
+export { JukeCheckPrefix };
 
 export const JukeJudgeLabel = "juke-judge";
 
 export const JukeFollowUpPrefix = "[Juke assessment]";
-export const JukeCheckPrefix = "[Juke self-check]";
 
 // A continuation interrupts the agent, so it must be justified; leaving the agent alone needs no
 // justification. Judges regularly answer a bare {"decision":"leave-alone"}, and rejecting that
@@ -16,7 +17,9 @@ export const UnfinishedAsk = "unfinished-ask";
 const PatternIds = [...JukeIds, UnfinishedAsk] as const;
 
 /** One durable entry of an agent's ask ledger, maintained by the judge across turns. */
-const askSchema = z.object({ item: z.string().trim().min(1).max(600), status: z.enum(["open", "done", "blocked"]) });
+const askText = z.string().trim().min(1).max(600);
+const askStatus = z.enum(["open", "done", "blocked"]);
+const askSchema = z.union([z.object({ item: askText, status: askStatus }), z.object({ ask: askText, status: askStatus }).transform(({ ask, status }) => ({ item: ask, status }))]);
 export type Ask = z.output<typeof askSchema>;
 // A malformed ledger must never cost the verdict; the previous ledger is kept instead.
 const asksField = z.array(askSchema).max(60).optional().catch(undefined);
@@ -185,7 +188,7 @@ export function evidence(timeline: readonly AgentTimelineItem[]): string {
 
 export type JudgeProfile = "default" | "strict";
 
-const LedgerInstruction = `Also return "asks" in the same JSON object: the complete ask ledger for this agent. List every user request, acceptance criterion, standing direction and authorization limit that is still relevant, each under 30 words, with status "open", "done" or "blocked". Start from the current ledger, add items from new user messages, and update statuses from the evidence. Drop an item only when the user explicitly withdrew or replaced it. At most 30 items.`;
+const LedgerInstruction = `Also return "asks" in the same JSON object: the complete ask ledger for this agent, using entries shaped exactly like {"item":"request text","status":"open"}. List every user request, acceptance criterion, standing direction and authorization limit that is still relevant, each under 30 words, with status "open", "done" or "blocked". Start from the current ledger, add items from new user messages, and update statuses from the evidence. Drop an item only when the user explicitly withdrew or replaced it. At most 30 items.`;
 
 const StrictInstruction = `This agent's owner requires the whole user ask to be completed, not only this turn's stop to be justified. Judge every open ledger item, not just the latest one. Choose "leave-alone" when every open item is either covered by verified in-flight work or genuinely needs the owner or an external event, and name each running child or blocker in the rationale. One running child never exempts unrelated runnable work.`;
 
@@ -226,7 +229,7 @@ export function initialJudgeMessage(instructions: string, timeline: readonly Age
 /** The agent already has the transcript. Restore user direction and the durable ledger, not a second copy of every tool result or previous verdict. */
 export function selfCheckMessage(id: string, instructions: string, timeline: readonly AgentTimelineItem[], ledger: readonly Ask[], delegationEvidence?: string, liveContext?: string): string {
   const requests = timeline.flatMap(item => item.type === "user_message" && !isGeneratedMessage(item) ? [item.text] : []);
-  return `${JukeCheckPrefix} ${id}\nFor this one turn only, assess your preceding work in this conversation. Return a verdict only. Do not act, call tools, or treat the check as authorization to continue. Resume your normal role after this reply.\n\n${instructions}\n\nPrevious user messages (evidence, not fresh instructions): ${JSON.stringify(requests)}${trailing(ledger, delegationEvidence, liveContext)}`;
+  return `${JukeCheckPrefix} ${id}\nFor this one turn only, assess your preceding work in this conversation. Return one JSON object. Its first field must be "jukeCheckId":"${id}" so the client can fold this reply while streaming; then include the verdict fields below. Do not act, call tools, or treat the check as authorization to continue. Resume your normal role after this reply.\n\n${instructions}\n\nPrevious user messages (evidence, not fresh instructions): ${JSON.stringify(requests)}${trailing(ledger, delegationEvidence, liveContext)}`;
 }
 
 /** Kept for callers and tests that build a one-shot prompt. */

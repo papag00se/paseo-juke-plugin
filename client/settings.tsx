@@ -26,7 +26,7 @@ export function JukeSettings({ theme, layout }: PluginSurfaceProps) {
         <SettingsSwitch label="Automatically assess completed turns" value={values.enabled} disabled={settings.saving} onValueChange={enabled => save({ enabled })} hint="Turn this off to pause Juke. Pending assessments won't send follow-ups after this changes." />
         <SettingsSwitch label="Also check subagents" value={values.checkSubagents} disabled={settings.saving} onValueChange={checkSubagents => save({ checkSubagents })} hint="Off by default. Roles that explicitly request whole-ask checking still receive it." />
       </SettingsCard>
-      <Text style={muted}>Juke asks for a visible verdict in the agent’s own session. Only an enabled finding produces a cancellable nudge. The extra turn uses the agent’s model and normal permissions.</Text>
+      <Text style={muted}>Juke asks for a verdict in the agent’s own session and folds the reply in chat. Only an enabled finding produces a cancellable nudge. The extra turn uses the agent’s model and normal permissions.</Text>
     </SettingsSection>
     <SettingsSection title="Before Juke nudges">
       <SettingsCard>

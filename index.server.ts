@@ -2,12 +2,13 @@ import type { PluginServerContext, PluginHookContext, PluginLifecycleEvents } fr
 import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import { randomUUID } from "node:crypto";
-import { childEvidence, descendantSnapshot, genuinelyIdle, idleDelegation, parentTimeline } from "./server/delegation";
+import { childEvidence, delegationIsCurrent, descendantSnapshot, genuinelyIdle, idleDelegation, parentTimeline, timelineEntries } from "./server/delegation";
 import { backgroundEvidence } from "./server/background";
 import { AskLedgers, mergeLedger } from "./server/ask-ledgers";
 import { profileFor } from "./server/profiles";
 import { awaitFinishNotification, type FinishNotificationTiming } from "./server/finish-notifications";
 import { isRoleOrchestrated, isRoleOrchestratorHelper } from "./server/ownership";
+import { identifyReply, isCheckRequest } from "./shared/check";
 import { enabledJukes, preferences } from "./shared/settings";
 import { JukeIds, type JukeId } from "./shared/jukes";
 import { cancelNudge, pauseAgent, resumeAgent, sendNudgeNow, type NudgeRow, type PauseRow } from "./shared/nudge";
@@ -46,6 +47,17 @@ export function originalAutomaticContribution(server: PluginServerContext, readS
   const append = (ctx: Context, id: string, kind: "pause" | "nudge", rowId: string, data: PauseRow | NudgeRow) => ctx.paseo.agents.ref(id).timeline.append({ type: "plugin", id: rowId, kind, version: 1, data }).then(() => undefined);
   const log = (error: unknown) => console.error("[juke] same-session check failed", error);
 
+  const reading = new Map<string, ReturnType<typeof timelineEntries>>();
+  server.handle(identifyReply, async ({ agentId, messageId, timestamp }, ctx) => {
+    // Several historical rows can mount together. Share the read, not a stale snapshot.
+    const read = reading.get(agentId) ?? timelineEntries(ctx.paseo, agentId).finally(() => reading.delete(agentId));
+    reading.set(agentId, read);
+    const entries = await read;
+    const matches = entries.flatMap(({ item, timestamp: at }, i) => item.type === "assistant_message" && (messageId ? item.messageId === messageId : Date.parse(at) === timestamp) ? [i] : []);
+    const index = matches.length === 1 ? matches[0] : -1;
+    const request = index < 0 ? undefined : entries.slice(0, index).findLast(e => e.item.type === "user_message");
+    return { check: !!request && request.turnId === entries[index].turnId && request.item.type === "user_message" && isCheckRequest(request.item) };
+  });
   server.handle(cancelNudge, async ({ agentId }) => ({ canceled: await nudges.withdraw(agentId, "canceled") }));
   server.handle(sendNudgeNow, async ({ agentId }) => ({ sent: await nudges.sendNow(agentId) }));
   server.handle(pauseAgent, async ({ agentId }, ctx) => {
@@ -139,8 +151,11 @@ export function originalAutomaticContribution(server: PluginServerContext, readS
     if (!tree) return;
     const stale = () => stopped || activity.get(id) !== version;
     if (!await awaitFinishNotification({ callerId: id, childIds: () => tree.children.map(c => c.id), superseded: () => stale() || tick(id) !== epoch, timing: options.notificationTiming })) return;
+    const branch = tree.children.find(c => c.id === child);
+    const history = await timelineEntries(ctx.paseo, id);
+    if (!branch || !delegationIsCurrent(history, branch)) return "unrelated"; // Do not forward an unrelated completion to the grandparent either.
     const evidence = await childEvidence(ctx.paseo, tree.children, child);
-    return assess(id, ctx, await parentTimeline(ctx.paseo, id), epoch, at, upstream, { evidence, current: async () => {
+    return assess(id, ctx, history.map(e => e.item), epoch, at, upstream, { evidence, current: async () => {
       if (stale()) return false;
       const now = await idleDelegation(ctx.paseo, id);
       return !!now && now.children.length === tree.children.length && now.children.every(c => tree.children.some(old => old.id === c.id));
@@ -154,8 +169,8 @@ export function originalAutomaticContribution(server: PluginServerContext, readS
     while (parent && !stopped && !seen.has(parent)) {
       seen.add(parent);
       const next = getParentAgentIdFromLabels((await ctx.paseo.agents.ref(parent).refresh())?.agent?.labels) ?? null;
-      if (await reviewParent(parent, child, ctx, at, { parent: next, child })) return;
-      parent = next;
+      if (await reviewParent(parent, child, ctx, at, { parent: next, child: parent })) return;
+      child = parent; parent = next;
     }
   }
 
