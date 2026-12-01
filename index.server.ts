@@ -2,7 +2,7 @@ import type { PluginServerContext, PluginHookContext, PluginLifecycleEvents } fr
 import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import { randomUUID } from "node:crypto";
-import { childEvidence, delegationIsCurrent, descendantSnapshot, genuinelyIdle, idleDelegation, parentTimeline, timelineEntries } from "./server/delegation";
+import { childEvidence, delegationIsCurrent, descendantSnapshot, genuinelyIdle, hasLaterReport, idleDelegation, timelineEntries } from "./server/delegation";
 import { backgroundEvidence } from "./server/background";
 import { AskLedgers, mergeLedger } from "./server/ask-ledgers";
 import { profileFor } from "./server/profiles";
@@ -181,10 +181,11 @@ export function originalAutomaticContribution(server: PluginServerContext, readS
     if (!(await readSettings()).enabled || stopped) { pending.delete(id); return; }
     const subject = (await ctx.paseo.agents.ref(id).refresh())?.agent;
     if (!subject || subject.labels?.[JukeJudgeLabel] || isRoleOrchestratorHelper(subject.labels)) return;
-    const timeline = await parentTimeline(ctx.paseo, id);
+    const entries = await timelineEntries(ctx.paseo, id);
+    const timeline = entries.map(e => e.item);
     if (stopped || epoch !== tick(id)) return;
     const index = timeline.findLastIndex(item => item.type === "user_message"), request = timeline[index];
-    if (request?.type === "user_message" && request.text.startsWith(JukeCheckPrefix)) {
+    if (request?.type === "user_message" && request.text.startsWith(JukeCheckPrefix) && !hasLaterReport(entries, index, event.turnId)) {
       if (event.outcome.kind === "completed") {
         await verdict(id, ctx, timeline, index, epoch);
         if (check && request.text.startsWith(`${JukeCheckPrefix} ${check.id}\n`) && epoch === check.generation + 1) await reviewAncestors(check.upstream, ctx, at);

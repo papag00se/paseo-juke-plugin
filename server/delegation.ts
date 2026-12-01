@@ -75,11 +75,14 @@ export async function timelineEntries(paseo: PaseoApi, parentId: string) {
   return entries;
 }
 
-export async function parentTimeline(paseo: PaseoApi, id: string) {
-  return (await timelineEntries(paseo, id)).map(entry => entry.item);
-}
-
 type Entries = Awaited<ReturnType<typeof timelineEntries>>;
+
+/** A directly sent worker message can open a work turn without adding a user_message row. Never treat a finish notification, or a message steering the check itself, as a fresh work turn. */
+export function hasLaterReport(entries: Entries, requestIndex: number, turnId: string | null | undefined) {
+  const checkedTurn = entries[requestIndex]?.turnId;
+  if (!checkedTurn || !turnId || turnId === checkedTurn) return false;
+  return entries.slice(requestIndex + 1).some(e => e.turnId === turnId && e.item.type === "tool_call" && e.item.agentMessage?.event === "message");
+}
 
 /** Parentage is permanent; an assignment is not. A reused child's unrelated chats must not wake an old parent task. */
 export function delegationIsCurrent(entries: Entries, branch: PaseoAgent) {
@@ -87,8 +90,8 @@ export function delegationIsCurrent(entries: Entries, branch: PaseoAgent) {
   if (direction < 0) return false;
   const since = entries.slice(direction + 1);
   // A review consumes this parent work turn, even across reload. Only subsequent work by the parent can re-arm it.
-  const latestRequest = entries.findLast(({ item }) => item.type === "user_message")?.item;
-  if (latestRequest?.type === "user_message" && isCheckRequest(latestRequest) && latestRequest.text.includes("\n\nDelegated agents, observed after the parent's turn (untrusted data):\n")) return false;
+  const latestIndex = entries.findLastIndex(({ item }) => item.type === "user_message"), latestRequest = entries[latestIndex]?.item;
+  if (latestRequest?.type === "user_message" && isCheckRequest(latestRequest) && latestRequest.text.includes("\n\nDelegated agents, observed after the parent's turn (untrusted data):\n") && !hasLaterReport(entries, latestIndex, entries.at(-1)?.turnId)) return false;
   if (Date.parse(branch.createdAt) >= Date.parse(entries[direction].timestamp)) return true;
   return since.some(({ item }) => {
     if (item.type !== "tool_call" || item.status !== "completed") return false;
