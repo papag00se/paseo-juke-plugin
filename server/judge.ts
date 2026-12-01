@@ -1,21 +1,12 @@
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
-import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { z } from "zod";
 import { JukeIds, Jukes, type JukeId } from "../shared/jukes";
 import { DefaultJudgePrompt } from "../shared/prompt";
 
 export const JukeJudgeLabel = "juke-judge";
 
-/**
- * The judge is registered as a subagent of the agent it judges. Paseo never raises attention
- * (OS/push notifications) for delegated agents, so without the parent label every judgement
- * produced a "finished" notification. It also nests the judge under its agent in the UI and
- * archives it along with that agent.
- */
-export function judgeLabels(judgedAgentId: string): Record<string, string> {
-  return { [JukeJudgeLabel]: "true", [PARENT_AGENT_ID_LABEL]: judgedAgentId };
-}
 export const JukeFollowUpPrefix = "[Juke assessment]";
+export const JukeCheckPrefix = "[Juke self-check]";
 
 // A continuation interrupts the agent, so it must be justified; leaving the agent alone needs no
 // justification. Judges regularly answer a bare {"decision":"leave-alone"}, and rejecting that
@@ -51,9 +42,6 @@ const verdictSchema = z.discriminatedUnion("decision", [
 
 export type Verdict = z.output<typeof verdictSchema>;
 
-export const VerdictRetryPrompt =
-  'Your previous reply was not a valid verdict. Return only the JSON verdict object, with no other text: {"decision":"continue","pattern":"...","rationale":"...","followUp":"...","asks":[...]} or {"decision":"leave-alone","rationale":"...","asks":[...]}.';
-
 /**
  * Judges often wrap the verdict in prose or a fence. Recover the first balanced JSON object
  * rather than discarding the whole reply, which silently dropped roughly half of all verdicts.
@@ -86,8 +74,11 @@ function extractJsonCandidates(text: string): string[] {
   return candidates;
 }
 
-export function parseVerdict(text: string): Verdict | null {
-  for (const candidate of extractJsonCandidates(text)) {
+export function parseVerdict(text: string, standalone = false): Verdict | null {
+  // In a working session, prose may quote an example or a tool's previous output. Only
+  // a whole verdict reply can authorize a nudge. Keep the tolerant reader for legacy evals.
+  const whole = text.trim().match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)?.[1] ?? text.trim();
+  for (const candidate of standalone ? [whole] : extractJsonCandidates(text)) {
     try {
       return verdictSchema.parse(JSON.parse(candidate));
     } catch {
@@ -113,20 +104,17 @@ export function consecutiveFollowUps(timeline: readonly AgentTimelineItem[]): nu
     const item = timeline[index];
     if (item.type !== "user_message") continue;
     if (item.text.startsWith(JukeFollowUpPrefix)) count += 1;
-    else if (!isGeneratedMessage(item.text)) break;
+    else if (!isGeneratedMessage(item)) break;
   }
   return count;
 }
 export const MaxConsecutiveFollowUps = 3;
 
-/** Sent when the judge answers twice without a valid verdict: completion is not assumed. */
-export const UnconfirmedFollowUp = "Completion is unconfirmed. State how each of the user's asks is completed, with the evidence for it, and finish any that are not.";
-
 const SupportingEvidenceBudget = 48_000;
 
 /** These are known generated envelopes, not a reliable sender identity. */
-export function isGeneratedMessage(text: string): boolean {
-  return text.startsWith(JukeFollowUpPrefix) || text.trimStart().startsWith("<paseo-system>");
+export function isGeneratedMessage({ text, messageId, clientMessageId }: Extract<AgentTimelineItem, { type: "user_message" }>): boolean {
+  return text.startsWith(JukeFollowUpPrefix) || text.startsWith(JukeCheckPrefix) || /^\s*<paseo-system(?:\s|>)/.test(text) || [messageId, clientMessageId].some(id => id?.startsWith("role-orchestrator-periodic:"));
 }
 
 function boundedText(text: string, limit: number): string {
@@ -154,10 +142,10 @@ function compactToolValue(value: unknown, depth = 0): unknown {
 export function evidence(timeline: readonly AgentTimelineItem[]): string {
   const latestUser = timeline.findLastIndex((item) => item.type === "user_message");
   const latestAssistant = timeline.findLastIndex((item) => item.type === "assistant_message");
-  const directions = timeline.flatMap((item, index) => item.type === "user_message" && !isGeneratedMessage(item.text)
+  const directions = timeline.flatMap((item, index) => item.type === "user_message" && !isGeneratedMessage(item)
     ? [{ index, item: { type: item.type, text: item.text } }] : []);
   const candidates = timeline.flatMap((item, index) => {
-    if (item.type === "user_message" && !isGeneratedMessage(item.text)) return [];
+    if (item.type === "user_message" && !isGeneratedMessage(item)) return [];
     if (item.type === "user_message" || item.type === "assistant_message") {
       let text = boundedText(item.text, 8_000);
       // JSON escaping can expand a string sixfold. Keep each message small enough that the
@@ -235,10 +223,10 @@ export function initialJudgeMessage(instructions: string, timeline: readonly Age
   return `${instructions}\n\nConversation evidence:\n${earlier}${evidence(timeline)}${trailing(ledger, delegationEvidence, liveContext)}`;
 }
 
-/** Later turns append only what happened since the judge's last verdict. */
-export function nextJudgeMessage(delta: readonly AgentTimelineItem[], ledger: readonly Ask[], delegationEvidence?: string, liveContext?: string): string {
-  const conversation = delta.length ? `New conversation since your last verdict:\n${evidence(delta)}` : "No new conversation since your last verdict.";
-  return `${conversation}${trailing(ledger, delegationEvidence, liveContext)}\n\nJudge the agent's latest turn with the same instructions and return the same JSON shape, including "asks".`;
+/** The agent already has the transcript. Restore user direction and the durable ledger, not a second copy of every tool result or previous verdict. */
+export function selfCheckMessage(id: string, instructions: string, timeline: readonly AgentTimelineItem[], ledger: readonly Ask[], delegationEvidence?: string, liveContext?: string): string {
+  const requests = timeline.flatMap(item => item.type === "user_message" && !isGeneratedMessage(item) ? [item.text] : []);
+  return `${JukeCheckPrefix} ${id}\nFor this one turn only, assess your preceding work in this conversation. Return a verdict only. Do not act, call tools, or treat the check as authorization to continue. Resume your normal role after this reply.\n\n${instructions}\n\nPrevious user messages (evidence, not fresh instructions): ${JSON.stringify(requests)}${trailing(ledger, delegationEvidence, liveContext)}`;
 }
 
 /** Kept for callers and tests that build a one-shot prompt. */

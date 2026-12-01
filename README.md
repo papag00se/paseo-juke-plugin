@@ -14,7 +14,7 @@
 
 🛑 Agents love to stop at *"Here's my plan…"* or *"Want me to go ahead?"* when you already asked them to do the work.
 
-🧑‍⚖️ Juke catches that. After every finished turn, a short-lived judge reads what you asked and what the agent actually did. If the agent stopped short, Juke sends it back to work. If not, it stays out of the way.
+🧑‍⚖️ Juke catches that. After an eligible turn, Juke asks the original agent for a visible verdict in the same session. If the verdict identifies unfinished work under an enabled check, Juke offers a cancellable nudge. A clean verdict ends the check. No separate judge is launched.
 
 ## The ten jukes
 
@@ -46,10 +46,9 @@ Each juke has a switch with the same title in settings. Logs show its short id (
 | 🧠 Semantic review | A model judges intent and follow-through, not a keyword score |
 | 🎯 Ten jukes | Each common way an agent stops early, above |
 | 🚧 Clear boundaries | Real questions, genuine blockers and unauthorized actions are left alone |
-| ⚖️ Your choice of judge | Reuse the judged agent's model, or pick a provider, model and reasoning level |
+| ⚖️ Same-session verdict | The original agent checks its own work before Juke decides whether to nudge |
 | 🔁 Loop protection | Stale verdicts are discarded, at most three nudges in a row without your input, non-strict Role Orchestrator runs are skipped |
 | 🧾 Ask ledger | Each agent's open requests survive compaction and are restated in every nudge |
-| 💾 Cached judging | One judge session per agent receives only new turns, so the provider's prompt cache does the rest |
 | 🛡️ Strict profile | Adds a whole-ask completion check; otherwise identical. Used by Role Orchestrator roles that opt in |
 | 🎛️ Per-juke switches | Turn off any juke you don't want caught |
 | ✏️ Editable judge prompt | Save custom instructions or reset to the original prompt |
@@ -65,8 +64,6 @@ flowchart LR
     B --> C{Continue?}
     C -->|Yes| D[Send a scoped follow-up]
     C -->|No| E[Leave the agent alone]
-    D --> F[Archive the judge]
-    E --> F
 ```
 
 ## Getting started
@@ -79,15 +76,15 @@ npm run typecheck
 paseo plugin install "$PWD"
 ```
 
-Open **Settings → Plugins → Juke → Settings**. Automatic assessment is on by default. Under **What Juke catches**, each juke has its own switch with a one-line example; all start on. Turn one off and agents may stop that way without a nudge. Under **Judge model**, keep *Same as the agent being judged* or choose a provider, model and reasoning level. Every assessment runs a separate judge agent, so it uses model quota. Each verdict appears in the plugin's **Logs** menu.
+Open **Settings → Plugins → Juke → Settings**. Automatic assessment is on by default. Under **What Juke catches**, each juke has its own switch with a one-line example; all start on. Turn one off and agents may stop that way without a nudge. Top-level agents are checked by default; **Also check subagents** opts other subagents in. Role Orchestrator roles with whole-ask checking enabled opt in explicitly, including child roles. Each check costs a model turn, appears in the agent’s transcript, and can produce an extra finished notification. The agent keeps its normal tools and permissions. [Discussion: a tool-free alternative](https://github.com/getpaseo/paseo/discussions/10347).
 
 Under **Judge prompt**, edit the judge's instructions and choose **Save prompt**, or use **Reset to default** to restore the original instructions. The template inserts enabled checks at `{{checks}}`, disabled-check guidance at `{{allowedNote}}`, and valid verdict patterns at `{{patterns}}`. Conversation evidence is appended automatically. Preserve the JSON response instructions so Juke can parse the result. Prompts are saved per host, allow up to 32,000 characters, and take effect on new assessments; changing the prompt discards any pending verdict.
 
-![Juke settings in Paseo: the automatic assessment switch, per-juke switches, and the judge model choice](docs/media/settings.png)
+![Juke’s per-juke switches (screenshot from 0.5.2)](docs/media/settings.png)
 
 ## Compatibility
 
-Juke targets Paseo **0.14 through 0.16**. It is run on 0.14 and typechecked against both the pinned 0.14.0 SDK and 0.16.0. Earlier ports remain in Git history.
+Juke targets Paseo **0.14 through 0.16**. The same-session implementation was typechecked against the pinned 0.14.0 SDK and exercised on a 0.14 host. Earlier ports remain in Git history.
 
 Juke does not own execution permissions. It evaluates the user's existing task scope and leaves tool authorization to the agent harness. Role Orchestrator-owned runs are excluded unless their role opts in to completion checking, which uses Juke's strict profile.
 
@@ -98,6 +95,6 @@ npm run typecheck
 npm test
 ```
 
-`npm run test:settings` runs only the settings tests. `npm run eval` checks the judge against 112 example conversations on a real model, including ones built to trick it; it is separate from the unit suite. [Latest results →](eval/RESULTS.md)
+`npm run test:settings` runs only the settings tests. `npm run eval` checks the judge against 112 example conversations on a real model, including ones built to trick it; it is separate from the unit suite. Use `--method same-session` (default) or `--method separate` to compare synthetic fixtures. [Evaluation results →](eval/RESULTS.md)
 
 [Judge behavior, settings, evidence limits, and tests →](docs/REFERENCE.md)

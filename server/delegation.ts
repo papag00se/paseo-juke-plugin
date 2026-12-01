@@ -1,7 +1,7 @@
 import type { PaseoAgent, PaseoApi } from "@getpaseo/client";
 import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
-import { JukeJudgeLabel } from "./judge";
+import { JukeCheckPrefix, JukeJudgeLabel } from "./judge";
 
 /** An incomplete directory must never be mistaken for an idle agent tree. */
 async function agents(paseo: PaseoApi): Promise<PaseoAgent[]> {
@@ -81,7 +81,11 @@ export async function childEvidence(paseo: PaseoApi, children: PaseoAgent[], tri
   const summaries = await Promise.all(selected.map(async child => {
     const page = await paseo.agents.ref(child.id).timeline.refetch({ direction: "tail", projection: "canonical", limit: 30 });
     if (page.error) throw new Error(page.error);
-    const last = page.entries.map(entry => entry.item).findLast(item => item.type === "assistant_message");
+    let checking = false, last: AgentTimelineItem | undefined;
+    for (const { item } of page.entries) {
+      if (item.type === "user_message") checking = item.text.startsWith(JukeCheckPrefix);
+      if (item.type === "assistant_message" && !checking) last = item;
+    }
     return { id: child.id, title: child.title, status: child.status, error: child.lastError ?? null, result: last?.type === "assistant_message" ? last.text.slice(-2000) : null };
   }));
   return JSON.stringify({ omittedChildren: children.length - selected.length, children: summaries });
