@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { evidence, isJukeFollowUp, JukeCheckPrefix, JukeFollowUpPrefix, consecutiveFollowUps, judgePrompt, parseVerdict } from "./judge";
+import { isDelegatedAgent } from "@getpaseo/protocol/agent-labels";
+import { evidence, isJukeFollowUp, JukeFollowUpPrefix, judgeLabels, judgePrompt, parseVerdict } from "./judge";
 import { JukeIds, Jukes } from "../shared/jukes";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 
@@ -197,8 +198,10 @@ describe("judge evidence", () => {
   });
 });
 
-it("visible self-checks neither reset the nudge limit nor count as new user requests", () => {
-  const timeline = ["Fix the parser", JukeCheckPrefix, JukeFollowUpPrefix, JukeCheckPrefix].map(text => ({ type: "user_message" as const, text }));
-  expect(consecutiveFollowUps(timeline)).toBe(1);
-  expect(consecutiveFollowUps([...timeline, { type: "user_message", text: "Another request" }])).toBe(0);
+describe("judgeLabels", () => {
+  // The daemon skips notifications for agents that satisfy this exact predicate. If the judge
+  // stops qualifying, every judgement raises an OS notification again.
+  it("marks the judge as delegated so the daemon never notifies for it", () => {
+    expect(isDelegatedAgent({ labels: judgeLabels("agent-1") })).toBe(true);
+  });
 });

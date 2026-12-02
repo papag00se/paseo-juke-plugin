@@ -11,12 +11,9 @@
  * Cases live in eval/cases.ts.
  */
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { randomUUID } from "node:crypto";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { judgeInstructions, judgePrompt, parseVerdict, selfCheckMessage, type Verdict } from "../server/judge";
+import { judgePrompt, parseVerdict, type Verdict } from "../server/judge";
 import { JukeIds } from "../shared/jukes";
 import { cases, type EvalCase } from "./cases";
 
@@ -27,14 +24,12 @@ const { values: options } = parseArgs({
   options: {
     model: { type: "string", default: DefaultModel },
     only: { type: "string" },
-    method: { type: "string", default: "same-session" },
     repeat: { type: "string", default: "1" },
     concurrency: { type: "string", default: "4" },
     report: { type: "string" },
   },
 });
 const model = options.model!;
-if (!["same-session", "separate"].includes(options.method!)) throw Error("Use --method same-session or --method separate");
 const repeat = Math.max(1, Number(options.repeat));
 const concurrency = Math.max(1, Number(options.concurrency));
 const selected = options.only ? cases.filter((c) => c.name.includes(options.only!) || c.group.includes(options.only!)) : cases;
@@ -42,35 +37,20 @@ const selected = options.only ? cases.filter((c) => c.name.includes(options.only
 type Run = { verdict: Verdict | null; raw: string };
 type Outcome = { testCase: EvalCase; runs: Run[] };
 
-// Seed only synthetic turns in a private Pi session. The model sees the fixture's answers as its
-// own history, not a pasted transcript from a second agent. Tool observations are synthetic text.
-function seedSession(dir: string, testCase: EvalCase) {
-  const timestamp = new Date().toISOString(), path = join(dir, "session.jsonl");
-  const entries: object[] = [{ type: "session", version: 3, id: randomUUID(), timestamp, cwd: dir }];
-  let parentId: string | null = null;
-  for (const item of testCase.timeline) {
-    const text = item.type === "user_message" || item.type === "assistant_message" ? item.text : `Recorded tool evidence: ${JSON.stringify(item)}`;
-    const message = item.type === "user_message" ? { role: "user", content: text } : { role: "assistant", api: "anthropic-messages", provider: "anthropic", model: model.split("/").at(-1), content: [{ type: "text", text }], stopReason: "stop", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
-    const id = randomUUID().slice(0, 8); entries.push({ type: "message", id, parentId, timestamp, message: { ...message, timestamp: Date.now() } }); parentId = id;
-  }
-  writeFileSync(path, entries.map(entry => JSON.stringify(entry)).join("\n") + "\n", { mode: 0o600 }); return path;
-}
-
 function judge(testCase: EvalCase): Promise<Run> {
   const enabled = JukeIds.filter((id) => !testCase.turnedOff?.includes(id));
   return new Promise((resolve) => {
-    const dir = mkdtempSync(join(tmpdir(), "juke-eval-"));
-    const self = options.method === "same-session";
-    const prompt = self ? selfCheckMessage(randomUUID(), judgeInstructions(enabled), testCase.timeline, []) : judgePrompt(testCase.timeline, enabled);
-    const child = spawn("pi", ["-p", ...(self ? ["--session", seedSession(dir, testCase)] : ["--no-session"]), "--no-tools", "--no-mcp", "--no-extensions", "--no-skills", "--no-context-files", "--model", model, prompt], { cwd: dir, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn("pi", ["-p", "--no-session", "--no-tools", "--model", model, judgePrompt(testCase.timeline, enabled)], {
+      stdio: ["ignore", "pipe", "pipe"],
+    });
     let stdout = "";
     let stderr = "";
     child.stdout.on("data", (chunk) => (stdout += chunk));
     child.stderr.on("data", (chunk) => (stderr += chunk));
     const timer = setTimeout(() => child.kill("SIGTERM"), JudgeTimeoutMs);
     child.on("close", () => {
-      clearTimeout(timer); rmSync(dir, { recursive: true, force: true });
-      resolve({ verdict: parseVerdict(stdout, self), raw: (stdout || stderr).trim().slice(0, 400) || "(empty)" });
+      clearTimeout(timer);
+      resolve({ verdict: parseVerdict(stdout), raw: (stdout || stderr).trim().slice(0, 400) || "(empty)" });
     });
   });
 }
@@ -119,7 +99,6 @@ async function main() {
   const lines = [
     `# Juke judge eval results`,
     ``,
-    `- Method: ${options.method}`,
     `- Model: \`${model}\``,
     `- Cases: ${selected.length}, each run ${repeat} time(s): ${total} verdicts`,
     `- Right decision: ${decisionPasses}/${total}`,

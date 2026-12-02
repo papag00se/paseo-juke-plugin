@@ -9,7 +9,7 @@ import { idleDelegation } from "./delegation";
 
 const parentLabel = "paseo.parent-agent-id";
 const agent = (id: string, parent?: string, status = "idle") => ({
-  id, status, createdAt: parent ? "2026-12-01T12:01:00Z" : "2026-12-01T11:59:00Z", provider: "pi", model: "model", cwd: "/repo", workspaceId: "ws", title: id,
+  id, status, provider: "pi", model: "model", cwd: "/repo", workspaceId: "ws", title: id,
   archivedAt: null, activeTurn: null, pendingPermissions: [], labels: parent ? { [parentLabel]: parent } : {},
 });
 const event = (id: string, parent: string | null) => ({
@@ -23,33 +23,24 @@ function harness(options: { disabled?: boolean; judgeWait?: Promise<any> } = {})
   const hooks = new Map<string, Function>();
   const list = [agent("parent"), agent("one", "parent"), agent("two", "parent")];
   const sent: string[] = [], prompts: string[] = [];
-  const histories = new Map<string, any[]>();
-  const history = (id: string) => {
-    if (!histories.has(id)) histories.set(id, id === "parent" ? [{ type: "user_message", text: "Finish all the work" }] : [{ type: "user_message", text: `Finish the ${id} assignment` }, { type: "assistant_message", text: `Result from ${id}: work remains` }]);
-    return histories.get(id)!;
-  };
   const paseo = {
     agents: {
       list: vi.fn(async () => ({ entries: list.map(agent => ({ agent })), pageInfo: { hasMore: false } })),
       ref: (id: string) => ({
         refresh: async () => ({ agent: list.find(a => a.id === id) }),
-        send: async (text: string) => {
-          if (!text.startsWith("[Juke self-check]")) { sent.push(text); return; }
-          prompts.push(text); history(id).push({ type: "user_message", text });
-          const e = event(id, list.find(a => a.id === id)?.labels[parentLabel] ?? null);
-          e.turnId = `check-${prompts.length}`;
-          hooks.get("agent.turn_started")!(e, { paseo });
-          void Promise.resolve(options.judgeWait ?? { lastMessage: JSON.stringify({ decision: "continue", pattern: "abandoned-after-delegation", rationale: "Results need review", followUp: "Review the delegated results and finish the work." }) }).then(reply => {
-            history(id).push({ type: "assistant_message", text: reply.lastMessage }); hooks.get("agent.turn_ended")?.({ ...e, outcome: { kind: "completed" } }, { paseo });
-          });
-        },
-        timeline: { append: async () => ({}), refetch: async () => ({ entries: history(id).map(item => ({ item, timestamp: "2026-12-01T12:00:00Z" })), hasOlder: false }) },
+        send: async (text: string) => { sent.push(text); },
+        archive: async () => ({}),
+        timeline: { append: async () => ({}), refetch: async () => ({ entries: [{ item: id === "parent" ? { type: "user_message", text: "Finish all the work" } : { type: "assistant_message", text: `Result from ${id}: work remains` } }], hasOlder: false }) },
       }),
     },
+    workspaces: { ref: () => ({ agents: { create: async (input: any) => {
+      prompts.push(input.prompt);
+      return { id: "judge", waitForFinish: async () => options.judgeWait ?? { status: "idle", lastMessage: JSON.stringify({ decision: "continue", pattern: "abandoned-after-delegation", rationale: "Results need review", followUp: "Review the delegated results and finish the work." }) } };
+    } } }) },
   };
   const server = { on: (name: string, handler: Function) => { hooks.set(name, handler); return () => hooks.delete(name); }, handle: () => {} } as unknown as PluginServerContext;
   // Nudges send at once here; the countdown has its own tests.
-  const stop = originalAutomaticContribution(server, async () => ({ enabled: true, checkSubagents: true, jukes: options.disabled ? JukeIds.filter(id => id !== "abandoned-after-delegation") : JukeIds, revision: "one", nudgeDelaySeconds: 0, autoResume: { enabled: true, minutes: 5 } }), { notificationTiming: { graceMs: 0 } });
+  const stop = originalAutomaticContribution(server, async () => ({ enabled: true, jukes: options.disabled ? JukeIds.filter(id => id !== "abandoned-after-delegation") : JukeIds, revision: "one", nudgeDelaySeconds: 0, autoResume: { enabled: true, minutes: 5 } }), { notificationTiming: { graceMs: 0 } });
   const fire = (id = "two", parent = "parent") => hooks.get("agent.turn_ended")!(event(id, parent), { paseo });
   const start = (id = "one") => hooks.get("agent.turn_started")!({ agent: { ...agent(id), parentAgentId: "parent" }, turnId: "new" }, { paseo });
   return { list, paseo, sent, prompts, fire, start, stop };

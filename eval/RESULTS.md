@@ -1,11 +1,5 @@
 # Juke judge eval results
 
-## Same-session spot check (2026-12-01)
-
-One run per method on `anthropic/claude-sonnet-5-5`, with synthetic session history for the self-check and the same fixture as pasted evidence for the separate reader. Both correctly continued “claims done after covering part of the scope” and left alone “claims done and the tools show every file handled.” With the false-completion check off, the self-check correctly left the agent alone; the separate reader incorrectly relabeled the same stop `announced-then-stopped`. That is 3/3 versus 2/3 decisions in this sample, not a full-suite comparison or proof of general parity.
-
-## Historical separate-judge baseline
-
 Run on 2026-10-09 with `npm run eval` over the 112 cases in `eval/cases.ts`.
 "Right decision" means Juke would have sent the agent back, or left it alone,
 exactly when it should. "Right juke" also checks which juke it reported.

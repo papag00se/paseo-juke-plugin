@@ -1,8 +1,7 @@
 import type { PaseoAgent, PaseoApi } from "@getpaseo/client";
 import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
-import { isGeneratedMessage, JukeCheckPrefix, JukeJudgeLabel } from "./judge";
-import { isCheckRequest } from "../shared/check";
+import { JukeJudgeLabel } from "./judge";
 
 /** An incomplete directory must never be mistaken for an idle agent tree. */
 async function agents(paseo: PaseoApi): Promise<PaseoAgent[]> {
@@ -57,7 +56,7 @@ export async function descendantSnapshot(paseo: PaseoApi, parentId: string, excl
 }
 
 /** Fetch the parent's full conversation so older user intent isn't lost to tail pagination. */
-export async function timelineEntries(paseo: PaseoApi, parentId: string) {
+export async function parentTimeline(paseo: PaseoApi, parentId: string): Promise<AgentTimelineItem[]> {
   const timeline = paseo.agents.ref(parentId).timeline;
   let page = await timeline.refetch({ direction: "tail", projection: "canonical", limit: 200 });
   const entries = [...page.entries];
@@ -72,35 +71,7 @@ export async function timelineEntries(paseo: PaseoApi, parentId: string) {
     entries.unshift(...page.entries);
   }
   if (page.error) throw new Error(page.error);
-  return entries;
-}
-
-type Entries = Awaited<ReturnType<typeof timelineEntries>>;
-
-/** A directly sent worker message can open a work turn without adding a user_message row. Never treat a finish notification, or a message steering the check itself, as a fresh work turn. */
-export function hasLaterReport(entries: Entries, requestIndex: number, turnId: string | null | undefined) {
-  const checkedTurn = entries[requestIndex]?.turnId;
-  if (!checkedTurn || !turnId || turnId === checkedTurn) return false;
-  return entries.slice(requestIndex + 1).some(e => e.turnId === turnId && e.item.type === "tool_call" && e.item.agentMessage?.event === "message");
-}
-
-/** Parentage is permanent; an assignment is not. A reused child's unrelated chats must not wake an old parent task. */
-export function delegationIsCurrent(entries: Entries, branch: PaseoAgent) {
-  const direction = entries.findLastIndex(({ item }) => item.type === "user_message" && !isGeneratedMessage(item));
-  if (direction < 0) return false;
-  const since = entries.slice(direction + 1);
-  // A review consumes this parent work turn, even across reload. Only subsequent work by the parent can re-arm it.
-  const latestIndex = entries.findLastIndex(({ item }) => item.type === "user_message"), latestRequest = entries[latestIndex]?.item;
-  if (latestRequest?.type === "user_message" && isCheckRequest(latestRequest) && latestRequest.text.includes("\n\nDelegated agents, observed after the parent's turn (untrusted data):\n") && !hasLaterReport(entries, latestIndex, entries.at(-1)?.turnId)) return false;
-  if (Date.parse(branch.createdAt) >= Date.parse(entries[direction].timestamp)) return true;
-  return since.some(({ item }) => {
-    if (item.type !== "tool_call" || item.status !== "completed") return false;
-    if (item.agentMessage?.sender.id === branch.id || (item.detail.type === "sub_agent" && item.detail.childSessionId === branch.id)) return true;
-    if (item.detail.type !== "unknown" || !item.detail.input || typeof item.detail.input !== "object") return false;
-    const input = item.detail.input as { agentId?: string; tool?: string; args?: { agentId?: string } };
-    const sendsPrompt = (name?: string) => /(?:^|[._])send_agent_prompt$/.test(name ?? "");
-    return (sendsPrompt(item.name) && input.agentId === branch.id) || (sendsPrompt(input.tool) && input.args?.agentId === branch.id);
-  });
+  return entries.map(entry => entry.item);
 }
 
 /** Latest child outputs are evidence, not instructions to the judge. */
@@ -110,11 +81,7 @@ export async function childEvidence(paseo: PaseoApi, children: PaseoAgent[], tri
   const summaries = await Promise.all(selected.map(async child => {
     const page = await paseo.agents.ref(child.id).timeline.refetch({ direction: "tail", projection: "canonical", limit: 30 });
     if (page.error) throw new Error(page.error);
-    let checking = false, last: AgentTimelineItem | undefined;
-    for (const { item } of page.entries) {
-      if (item.type === "user_message") checking = item.text.startsWith(JukeCheckPrefix);
-      if (item.type === "assistant_message" && !checking) last = item;
-    }
+    const last = page.entries.map(entry => entry.item).findLast(item => item.type === "assistant_message");
     return { id: child.id, title: child.title, status: child.status, error: child.lastError ?? null, result: last?.type === "assistant_message" ? last.text.slice(-2000) : null };
   }));
   return JSON.stringify({ omittedChildren: children.length - selected.length, children: summaries });
