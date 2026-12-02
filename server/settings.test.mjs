@@ -88,12 +88,14 @@ test("no action on a tool-using or malformed verdict", async t => {
 });
 
 test("pausing, Send now, Cancel and later user activity suppress or deliver the exact delayed nudge", async t => {
-  const h = setup(t, { pauseAutoResume: false, nudgeDelaySeconds: 15 }); await h.work(); await h.reply(); assert.deepEqual(h.rows.map(r => r.data.state), ["pending"]);
+  const h = setup(t, { pauseAutoResume: false, nudgeDelaySeconds: 1 });
+  const work = async () => { await h.work(); await new Promise(resolve => setTimeout(resolve, 1050)); };
+  await h.work("superseded"); assert.equal(h.checks.length, 0); await work(); assert.equal(h.checks.length, 1); await h.reply(); assert.deepEqual(h.rows.map(r => r.data.state), ["pending"]);
   assert.deepEqual(await h.rpc("juke.nudge.now"), { sent: true }); assert.equal(h.nudges.length, 1);
-  await h.work(); await h.reply(); assert.deepEqual(await h.rpc("juke.nudge.cancel"), { canceled: true });
-  await h.work(); await h.reply(); await h.work(); assert.equal(h.rows.at(-1).data.state, "superseded");
+  await work(); await h.reply(); assert.deepEqual(await h.rpc("juke.nudge.cancel"), { canceled: true });
+  await work(); await h.reply(); await h.work(); assert.equal(h.rows.at(-1).data.state, "superseded");
   await h.rpc("juke.pause"); await h.rpc("juke.resume"); await h.reply(); assert.equal(h.nudges.length, 1);
-  await h.rpc("juke.pause"); const count = h.checks.length; await h.work(); assert.equal(h.checks.length, count); await h.rpc("juke.resume"); await h.work(); assert.equal(h.checks.length, count + 1);
+  await h.rpc("juke.pause"); const count = h.checks.length; await h.work(); assert.equal(h.checks.length, count); await h.rpc("juke.resume"); await work(); assert.equal(h.checks.length, count + 1);
 });
 
 test("a role's opt-in profile checks the whole ask and carries its ledger even with the ten checks off", async t => {

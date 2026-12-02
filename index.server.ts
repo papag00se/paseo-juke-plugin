@@ -41,9 +41,20 @@ export function originalAutomaticContribution(server: PluginServerContext, readS
   const ledgers = new AskLedgers(), pauses = new PauseBook();
   const nudges = new NudgeQueue({ log: (message, detail) => console.error(message, detail) });
   const generation = new Map<string, number>(), activity = new Map<string, number>();
-  const pending = new Map<string, Check>(), lastEnd = new Map<string, string>();
+  const pending = new Map<string, Check>(), lastEnd = new Map<string, { turnId: string | null; at: number }>();
   const bump = (map: Map<string, number>, id: string) => { const n = (map.get(id) ?? 0) + 1; map.set(id, n); return n; };
   const tick = (id: string) => generation.get(id) ?? 0;
+  const waiting = new Map<string, () => void>();
+  function quietUntil(id: string, deadline: number) {
+    waiting.get(id)?.();
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return true;
+    return new Promise<boolean>(resolve => {
+      const finish = (quiet: boolean) => { clearTimeout(timer); waiting.delete(id); resolve(quiet); };
+      const timer = setTimeout(() => finish(true), remaining);
+      waiting.set(id, () => finish(false));
+    });
+  }
   const append = (ctx: Context, id: string, kind: "pause" | "nudge", rowId: string, data: PauseRow | NudgeRow) => ctx.paseo.agents.ref(id).timeline.append({ type: "plugin", id: rowId, kind, version: 1, data }).then(() => undefined);
   const log = (error: unknown) => console.error("[juke] same-session check failed", error);
 
@@ -54,14 +65,17 @@ export function originalAutomaticContribution(server: PluginServerContext, readS
     reading.set(agentId, read);
     const entries = await read;
     const matches = entries.flatMap(({ item, timestamp: at }, i) => item.type === "assistant_message" && (messageId ? item.messageId === messageId : Date.parse(at) === timestamp) ? [i] : []);
-    const index = matches.length === 1 ? matches[0] : -1;
+    // A human steer splits streamed assistant text into multiple rows with the SAME provider message ID.
+    // Attribute those fragments to the request preceding the first, never the human message between them.
+    const first = matches[0];
+    const index = matches.length === 1 || (messageId && entries[first]?.turnId && matches.every(i => entries[i].turnId === entries[first].turnId)) ? first : -1;
     const request = index < 0 ? undefined : entries.slice(0, index).findLast(e => e.item.type === "user_message");
     return { check: !!request && request.turnId === entries[index].turnId && request.item.type === "user_message" && isCheckRequest(request.item) };
   });
   server.handle(cancelNudge, async ({ agentId }) => ({ canceled: await nudges.withdraw(agentId, "canceled") }));
   server.handle(sendNudgeNow, async ({ agentId }) => ({ sent: await nudges.sendNow(agentId) }));
   server.handle(pauseAgent, async ({ agentId }, ctx) => {
-    pauses.pause(agentId); bump(generation, agentId); pending.delete(agentId);
+    pauses.pause(agentId); bump(generation, agentId); waiting.get(agentId)?.(); pending.delete(agentId);
     await nudges.withdraw(agentId, "paused");
     const { autoResume } = await readSettings();
     await append(ctx, agentId, "pause", randomUUID(), { paused: true, autoResumeMinutes: autoResume.enabled ? autoResume.minutes : null }); return {};
@@ -78,7 +92,7 @@ export function originalAutomaticContribution(server: PluginServerContext, readS
     }
   }
   const started = server.on("agent.turn_started", ({ agent }, ctx) => {
-    bump(generation, agent.id);
+    bump(generation, agent.id); waiting.get(agent.id)?.();
     void nudges.withdraw(agent.id, "superseded").catch(log);
     const at = Date.now();
     void readSettings().then(async s => {
@@ -110,6 +124,7 @@ export function originalAutomaticContribution(server: PluginServerContext, readS
     const model = agent.runtimeInfo?.model ?? agent.model;
     if (!model || !permitsJudgeSelection(`${agent.provider}/${model}`, model)) return;
     if (!await eligible(id, ctx, s, strict, epoch, delegation)) return;
+    if (!await quietUntil(id, Math.max(at, lastEnd.get(id)?.at ?? 0) + s.nudgeDelaySeconds * 1000) || tick(id) !== epoch || stopped) return "superseded";
     const descendants = await descendantSnapshot(ctx.paseo, id, new Set()).catch(() => null);
     const background = await backgroundEvidence([id, ...(descendants ?? []).map(d => d.id)], at);
     await ledgers.load();
@@ -196,8 +211,12 @@ export function originalAutomaticContribution(server: PluginServerContext, readS
       // A delayed duplicate completion can arrive before the check has started.
       if (epoch === check.generation) return;
       pending.delete(id);
-      // Missing/rewritten check marker on its own turn: don't judge that turn again.
-      if (epoch === check.generation + 1) return;
+      // A steer can share the check's turn ID. Discard its verdict; only assess a distinct answer to the new direction, never the second half of the same streamed verdict.
+      if (epoch === check.generation + 1) {
+        const ownedIndex = entries.findLastIndex(e => e.turnId === event.turnId && e.item.type === "user_message" && isCheckRequest(e.item) && e.item.text.startsWith(`${JukeCheckPrefix} ${check.id}\n`));
+        const last = entries.slice(index + 1).findLast(e => e.turnId === event.turnId && e.item.type === "assistant_message")?.item;
+        if (!event.turnId || ownedIndex < 0 || index <= ownedIndex || last?.type !== "assistant_message" || !last.messageId || entries.slice(ownedIndex + 1, index).some(e => e.item.type === "assistant_message" && e.item.messageId === last.messageId)) return;
+      }
     }
     const upstream = { parent: parentAgentId, child: id };
     if (event.outcome.kind === "completed" && await assess(id, ctx, timeline, epoch, at, upstream)) return;
@@ -207,10 +226,11 @@ export function originalAutomaticContribution(server: PluginServerContext, readS
     const id = event.agent.id;
     pauses.noteTurnEnd(id);
     if (event.agent.parentAgentId) void ancestors(event.agent.parentAgentId, ctx, parent => pauses.noteTurnEnd(parent)).catch(log);
-    if (event.turnId && lastEnd.get(id) === event.turnId) return;
-    if (event.turnId) lastEnd.set(id, event.turnId);
-    void onEnd(event, ctx, tick(id), Date.now()).catch(log);
+    if (event.turnId && lastEnd.get(id)?.turnId === event.turnId) return;
+    const at = Date.now();
+    lastEnd.set(id, { turnId: event.turnId, at });
+    void onEnd(event, ctx, tick(id), at).catch(log);
   });
-  const closed = server.on("agent.closed", ({ agent }) => { bump(generation, agent.id); pending.delete(agent.id); void nudges.withdraw(agent.id, "superseded").catch(log); });
-  return () => { stopped = true; pending.clear(); void nudges.clear(); started(); ended(); closed(); };
+  const closed = server.on("agent.closed", ({ agent }) => { bump(generation, agent.id); waiting.get(agent.id)?.(); pending.delete(agent.id); void nudges.withdraw(agent.id, "superseded").catch(log); });
+  return () => { stopped = true; for (const cancel of waiting.values()) cancel(); pending.clear(); void nudges.clear(); started(); ended(); closed(); };
 }

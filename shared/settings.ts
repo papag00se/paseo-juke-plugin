@@ -12,7 +12,7 @@ export const preferences = defineSettings({
     // Jukes are on unless listed here, so a newly added juke starts on. Plain strings, so a
     // stored id for a juke that no longer exists cannot invalidate the user's other settings.
     disabledJukes: z.array(z.string()).default([]),
-    // Seconds a nudge waits, cancellable, before Juke sends it. 0 sends immediately.
+    // Quiet time before a self-check, and again before sending a proposed nudge. 0 disables both waits.
     nudgeDelaySeconds: z.number().int().min(0).max(600).default(15),
     // /juke-pause lifts itself after this long with no activity from the user or the agent, unless turned off.
     pauseAutoResume: z.boolean().default(true),

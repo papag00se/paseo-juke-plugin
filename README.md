@@ -53,7 +53,7 @@ Each juke has a switch with the same title in settings. Logs show its short id (
 | 🎛️ Per-juke switches | Turn off any juke you don't want caught |
 | ✏️ Editable judge prompt | Save custom instructions or reset to the original prompt |
 | ⏸️ One-switch pause | Turn automatic assessments off without removing the plugin |
-| ⏳ Cancellable countdown | A nudge waits 15 seconds (configurable) in the chat with **Cancel** and **Send now**; your own message withdraws it |
+| ⏳ Cancellable countdown | Juke first waits silently for your reply (default 15 seconds). Only a proposed nudge starts a second wait of the same length, with **Cancel** and **Send now** |
 | 🤫 Per-agent pause | `/juke-pause` and `/juke-resume`; a pause lifts itself after 5 minutes (configurable) with no activity from you or the agent unless you turn that off |
 
 ## How it fits

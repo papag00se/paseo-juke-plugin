@@ -9,7 +9,15 @@ export default function contribute(client: PluginClientContext) {
   client.addSettingsScreen({ id: "settings", title: "Settings", icon: "Settings", Component: JukeSettings });
   client.addCommandCenterItem({ id: "settings", title: "Juke settings", icon: "Settings", context: "global", onSelect: ({ openSettings }) => openSettings("settings") });
   client.addTimelineTransformer({ id: "check-request", query: { itemType: "user_message" }, transform: ({ item }) => isCheckRequest(item) ? { items: [] } : undefined });
-  client.addTimelineTransformer({ id: "check-reply", query: { itemType: "assistant_message" }, transform: ({ item, phase }) => checkCandidate(item.text, phase === "streaming") ? { items: [{ type: "plugin", kind: "check-reply", version: 1, data: { text: item.text, ...(item.messageId ? { messageId: item.messageId } : {}), streaming: phase === "streaming" } }] } : undefined });
+  const verdictIds = new Set<string>(); // Keep later fragments of the same streaming reply out of normal chat.
+  client.addTimelineTransformer({ id: "check-reply", query: { itemType: "assistant_message" }, transform: ({ item, phase }) => {
+    if (!(item.messageId && verdictIds.has(item.messageId)) && !checkCandidate(item.text, phase === "streaming")) return;
+    if (item.messageId) {
+      verdictIds.add(item.messageId);
+      if (verdictIds.size > 512) verdictIds.delete(verdictIds.values().next().value!);
+    }
+    return { items: [{ type: "plugin", kind: "check-reply", version: 1, data: { text: item.text, ...(item.messageId ? { messageId: item.messageId } : {}), streaming: phase === "streaming" } }] };
+  } });
   client.addTimelineRenderer({ kind: "check-reply", version: 1, schema: checkReplyRow, Component: CheckReply });
   client.addTimelineRenderer({ kind: "nudge", version: 1, schema: nudgeRowSchema, Component: NudgeItem });
   client.addTimelineRenderer({ kind: "pause", version: 1, schema: pauseRowSchema, Component: PauseItem });

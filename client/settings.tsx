@@ -28,9 +28,9 @@ export function JukeSettings({ theme, layout }: PluginSurfaceProps) {
       </SettingsCard>
       <Text style={muted}>Juke asks for a verdict in the agent’s own session and folds the reply in chat. Only an enabled finding produces a cancellable nudge. The extra turn uses the agent’s model and normal permissions.</Text>
     </SettingsSection>
-    <SettingsSection title="Before Juke nudges">
+    <SettingsSection title="Time to respond">
       <SettingsCard>
-        <SettingsSelect label="Wait before nudging" value={String(values.nudgeDelaySeconds)} disabled={settings.saving}
+        <SettingsSelect label="Wait before each automatic message" value={String(values.nudgeDelaySeconds)} disabled={settings.saving}
           options={withCurrent(DelayChoices, values.nudgeDelaySeconds).map(seconds => ({ value: String(seconds), label: seconds === 0 ? "Don't wait" : `${seconds} seconds` }))}
           onValueChange={value => save({ nudgeDelaySeconds: Number(value) })} />
         <SettingsSwitch label="Resume automatically after /juke-pause" value={values.pauseAutoResume} disabled={settings.saving}
@@ -39,7 +39,7 @@ export function JukeSettings({ theme, layout }: PluginSurfaceProps) {
           options={withCurrent(ResumeChoices, values.pauseAutoResumeMinutes).map(minutes => ({ value: String(minutes), label: `${minutes} minute${minutes === 1 ? "" : "s"}` }))}
           onValueChange={value => save({ pauseAutoResumeMinutes: Number(value) })} /> : null}
       </SettingsCard>
-      <Text style={muted}>A nudge shows a countdown in the chat with Cancel and Send now. Sending a message of your own before it runs out withdraws it. Type /juke-pause to stop Juke for one agent.</Text>
+      <Text style={muted}>Juke first waits silently after an answer so you can reply before the self-check starts. If the check recommends more work, the same delay applies again, with Cancel and Send now. Replying during either wait supersedes that action. Type /juke-pause to stop Juke for one agent.</Text>
     </SettingsSection>
     <SettingsSection title="What Juke catches">
       <SettingsCard>
