@@ -2,7 +2,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
-import type { Ask } from "./judge";
+import type { Ask, ReturnedAsk } from "./judge";
 
 /**
  * One long-lived judge session per judged agent, plus that agent's ask ledger.
@@ -90,11 +90,14 @@ export class JudgeSessions {
 
 /**
  * The judge rewrites the ledger each verdict. An item it silently dropped is kept, so a ledger can
- * only shrink by the judge marking items done or blocked, not by omission or truncation.
+ * only shrink by the judge marking items done or blocked, or by naming the ids a merged entry
+ * absorbs in `replaces`. That explicit merge is how restated duplicates are consolidated.
  */
-export function mergeLedger(previous: readonly Ask[], next: readonly Ask[] | undefined): Ask[] {
+export function mergeLedger(previous: readonly Ask[], next: readonly ReturnedAsk[] | undefined): Ask[] {
   if (!next) return [...previous];
-  const seen = new Set(next.map((ask) => ask.item.toLowerCase()));
-  const kept = previous.filter((ask) => ask.status === "open" && !seen.has(ask.item.toLowerCase()));
-  return [...next, ...kept].slice(0, MaxLedgerItems);
+  const merged = new Set(next.flatMap((ask) => ask.replaces ?? []).filter((id) => id < previous.length));
+  const returned: Ask[] = next.map(({ item, status }) => ({ item, status }));
+  const seen = new Set(returned.map((ask) => ask.item.toLowerCase()));
+  const kept = previous.filter((ask, id) => ask.status === "open" && !merged.has(id) && !seen.has(ask.item.toLowerCase()));
+  return [...returned, ...kept].slice(0, MaxLedgerItems);
 }
