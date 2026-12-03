@@ -38,11 +38,11 @@ function harness(options: { disabled?: boolean; judgeWait?: Promise<any> } = {})
       return { id: "judge", waitForFinish: async () => options.judgeWait ?? { status: "idle", lastMessage: JSON.stringify({ decision: "continue", pattern: "abandoned-after-delegation", rationale: "Results need review", followUp: "Review the delegated results and finish the work." }) } };
     } } }) },
   };
-  const server = { on: (name: string, handler: Function) => { hooks.set(name, handler); return () => hooks.delete(name); }, handle: () => {} } as unknown as PluginServerContext;
+  const server = { addHook: (name: string, handler: Function) => { hooks.set(name, handler); return () => hooks.delete(name); }, handle: () => {} } as unknown as PluginServerContext;
   // Nudges send at once here; the countdown has its own tests.
   const stop = originalAutomaticContribution(server, async () => ({ enabled: true, jukes: options.disabled ? JukeIds.filter(id => id !== "abandoned-after-delegation") : JukeIds, revision: "one", nudgeDelaySeconds: 0, maxConsecutiveNudges: 10, autoResume: { enabled: true, minutes: 5 } }), { notificationTiming: { graceMs: 0 } });
-  const fire = (id = "two", parent = "parent") => hooks.get("agent.turn_ended")!(event(id, parent), { paseo });
-  const start = (id = "one") => hooks.get("agent.turn_started")!({ agent: { ...agent(id), parentAgentId: "parent" }, turnId: "new" }, { paseo });
+  const fire = (id = "two", parent = "parent") => hooks.get("agent.turn.after")!(event(id, parent), { paseo });
+  const start = (id = "one") => hooks.get("agent.turn.before")!({ agent: { ...agent(id), parentAgentId: "parent" }, turnId: "new" }, { paseo });
   return { list, paseo, sent, prompts, fire, start, stop };
 }
 
@@ -80,9 +80,9 @@ describe("delegation completion", () => {
     // Exercise the same lifecycle handler with a fresh turn ID.
     h.stop();
     const callbacks = new Map<string, Function>();
-    const server = { on: (name: string, fn: Function) => { callbacks.set(name, fn); return () => {}; }, handle: () => {} } as unknown as PluginServerContext;
+    const server = { addHook: (name: string, fn: Function) => { callbacks.set(name, fn); return () => {}; }, handle: () => {} } as unknown as PluginServerContext;
     const stop = originalAutomaticContribution(server);
-    callbacks.get("agent.turn_ended")!(canceled, { paseo: h.paseo }); await flush();
+    callbacks.get("agent.turn.after")!(canceled, { paseo: h.paseo }); await flush();
     expect(h.prompts).toHaveLength(0); stop();
   });
   it("only assesses once for a duplicate child completion event", async () => {

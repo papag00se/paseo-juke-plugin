@@ -1,4 +1,4 @@
-import type { PluginServerContext, PluginHookContext, PluginLifecycleEvents } from "@getpaseo/plugin/server";
+import type { PluginServerContext, PluginHookContext, PluginHookEvents } from "@getpaseo/plugin/server";
 import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import { randomUUID } from "node:crypto";
@@ -68,7 +68,7 @@ export function originalAutomaticContribution(
   const ownJudgeIds = new Set<string>();
   const generationByAgentId = new Map<string, number>();
   const delegationVersion = new Map<string, number>();
-  const pendingParents = new Map<string, { event: PluginLifecycleEvents["agent.turn_ended"]; context: PluginHookContext }>();
+  const pendingParents = new Map<string, { event: PluginHookEvents["agent.turn.after"]; context: PluginHookContext }>();
   const activeParents = new Set<string>();
   const seenChildTurns = new Set<string>();
   let stopped = false;
@@ -103,7 +103,7 @@ export function originalAutomaticContribution(
     return next;
   };
 
-  const removeStarted = server.on("agent.turn_started", ({ agent }, { paseo }) => {
+  const removeStarted = server.addHook("agent.turn.before", async ({ agent }, { paseo }) => {
     if (ownJudgeIds.has(agent.id)) return;
     const startedAt = Date.now();
     void readSettings().then(settings => pauses.noteTurnStart(agent.id, settings.autoResume, startedAt), error => console.error("[juke] could not update pause activity", { agentId: agent.id, error }));
@@ -131,7 +131,7 @@ export function originalAutomaticContribution(
   });
 
   // Only the fields assessment reads, so a delegation review can stand in for a turn-ended event.
-  type AssessedTurn = { agent: Pick<PluginLifecycleEvents["agent.turn_ended"]["agent"], "id" | "workspaceId" | "provider">; turnId: string | null };
+  type AssessedTurn = { agent: Pick<PluginHookEvents["agent.turn.after"]["agent"], "id" | "workspaceId" | "provider">; turnId: string | null };
   type DelegationReview = { evidence: string; stillCurrent: () => Promise<boolean>; timeline: AgentTimelineItem[]; resolved: ResolvedProfile | null };
   const assess = (event: AssessedTurn, { paseo }: PluginHookContext, delegation?: DelegationReview) => {
     const generation = advance(event.agent.id);
@@ -324,7 +324,7 @@ export function originalAutomaticContribution(
     });
   };
 
-  const reviewParent = (event: PluginLifecycleEvents["agent.turn_ended"], context: PluginHookContext, parentId = event.agent.parentAgentId) => {
+  const reviewParent = (event: PluginHookEvents["agent.turn.after"], context: PluginHookContext, parentId = event.agent.parentAgentId) => {
     if (!parentId || ownJudgeIds.has(event.agent.id) || event.outcome.kind === "canceled") return;
     changeDelegation(parentId);
     pendingParents.set(parentId, { event, context });
@@ -375,7 +375,7 @@ export function originalAutomaticContribution(
 
   // A judge only evaluates the text it is given. Any tool permission it raises is refused, so a
   // transcript that tries to talk the judge into running something gets nowhere.
-  const removePermission = server.on("agent.permission_requested", ({ agent, request }, { paseo }) => {
+  const removePermission = server.addHook("agent.permission.before", async ({ agent, request }, { paseo }) => {
     void (async () => {
       const isJudge = ownJudgeIds.has(agent.id)
         || (agent.parentAgentId !== null && Boolean((await paseo.agents.ref(agent.id).refresh())?.agent.labels?.[JukeJudgeLabel]));
@@ -388,7 +388,7 @@ export function originalAutomaticContribution(
     })().catch((error) => console.error("[juke] could not refuse a judge permission", { agentId: agent.id, error }));
   });
 
-  const removeEnded = server.on("agent.turn_ended", (event, context) => {
+  const removeEnded = server.addHook("agent.turn.after", async (event, context) => {
     if (ownJudgeIds.has(event.agent.id)) return;
     // A turn ending anywhere below an agent is activity for its pause. Touch before any review runs.
     pauses.noteTurnEnd(event.agent.id);

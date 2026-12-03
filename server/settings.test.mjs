@@ -45,18 +45,18 @@ function setup(t, { enabled = true, judgeValues = {}, preparation, judgement, re
   };
   const stop = contribute({
     registerSettings: definition => { registered.push(definition); return { read: async () => state, subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener); } }; },
-    on: (name, handler) => { hooks.set(name, handler); return () => hooks.delete(name); },
+    addHook: (name, handler) => { hooks.set(name, handler); return () => hooks.delete(name); },
     handle: (contract, handler) => { handlers.set(contract.name, handler); },
   });
   t.after(stop);
   return { created, sent, archived, registered, rows, stop,
     rpc: (name, input) => handlers.get(name)(input, { paseo }),
-    startTurn() { hooks.get("agent.turn_started")({ agent }, { paseo }); },
+    startTurn() { hooks.get("agent.turn.before")({ agent }, { paseo }); },
     setValues(values) { state = { ...state, values: { ...state.values, ...values }, revision: JSON.stringify(values) }; for (const listener of listeners) listener(state); },
     change(enabled) { state = { ...state, values: { ...state.values, enabled }, revision: String(enabled) }; for (const listener of listeners) listener(state); },
     changePrompt(judgePrompt) { state = { ...state, values: { ...state.values, judgePrompt }, revision: judgePrompt }; for (const listener of listeners) listener(state); },
     async fire() {
-      hooks.get("agent.turn_ended")({ agent, outcome: { kind: "completed" }, timeline: [{ type: "user_message", text: "Finish the work." }], turnId: "turn" }, { paseo });
+      hooks.get("agent.turn.after")({ agent, outcome: { kind: "completed" }, timeline: [{ type: "user_message", text: "Finish the work." }], turnId: "turn" }, { paseo });
       // Assessment reads the judge-session and profile files, so let real I/O settle.
       await new Promise(resolve => setTimeout(resolve, 40));
     },
