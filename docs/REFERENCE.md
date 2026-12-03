@@ -45,7 +45,7 @@ An agent is strict when it carries the label `juke.profile=strict`, or when anot
 
 ## Follow-ups and undecidable verdicts
 
-The agent's reply to a nudge is judged like any other turn. After three nudges in a row with no new message from the user, Juke stops assessing that agent until the user writes again, so it can never nag in a loop. If the judge answers twice without a valid verdict, completion is not assumed: the agent is nudged with "Completion is unconfirmed. State how each of the user's asks is completed, with the evidence for it, and finish any that are not." This also puts the asks into the conversation for the next judgement.
+The agent's reply to a nudge is judged like any other turn. After `maxConsecutiveNudges` nudges in a row (default 10; 1–100, set in settings) with no new message from the user, Juke stops assessing that agent until the user writes again, so it can never nag in a loop. If the judge answers twice without a valid verdict, completion is not assumed: the agent is nudged with "Completion is unconfirmed. State how each of the user's asks is completed, with the evidence for it, and finish any that are not." This also puts the asks into the conversation for the next judgement.
 
 ## Development
 

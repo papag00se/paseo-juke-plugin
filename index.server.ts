@@ -8,14 +8,13 @@ import { JudgeSessions, mergeLedger, RecentItemsOnRestart, RotateAfterChars } fr
 import { profileFor, type ResolvedProfile } from "./server/profiles";
 import { awaitFinishNotification, type FinishNotificationTiming } from "./server/finish-notifications";
 import { isRoleOrchestrated, isRoleOrchestratorHelper } from "./server/ownership";
-import { configuredJudge, enabledJukes, preferences, type JudgeChoice } from "./shared/settings";
+import { configuredJudge, DefaultMaxNudges, enabledJukes, preferences, type JudgeChoice } from "./shared/settings";
 import { JukeIds, type JukeId } from "./shared/jukes";
 import { cancelNudge, pauseAgent, resumeAgent, sendNudgeNow, type NudgeRow, type PauseRow } from "./shared/nudge";
 import { NudgeQueue, PauseBook } from "./server/nudges";
 import {
   consecutiveFollowUps,
   initialJudgeMessage,
-  MaxConsecutiveFollowUps,
   UnconfirmedFollowUp,
   JukeFollowUpPrefix,
   judgeInstructions,
@@ -45,7 +44,7 @@ export default function contribute(server: PluginServerContext) {
     const values = state.values;
     return {
       enabled: values.enabled, jukes: enabledJukes(values), prompt: values.judgePrompt, judge: configuredJudge(values), revision: `${epoch}:${state.revision}`,
-      nudgeDelaySeconds: values.nudgeDelaySeconds, autoResume: { enabled: values.pauseAutoResume, minutes: values.pauseAutoResumeMinutes },
+      nudgeDelaySeconds: values.nudgeDelaySeconds, maxConsecutiveNudges: values.maxConsecutiveNudges, autoResume: { enabled: values.pauseAutoResume, minutes: values.pauseAutoResumeMinutes },
     };
   });
   return () => { unsubscribe(); stop(); };
@@ -53,10 +52,10 @@ export default function contribute(server: PluginServerContext) {
 
 type JukeSettings = {
   enabled: boolean; jukes: readonly JukeId[]; prompt?: string; judge?: JudgeChoice | null; revision: string;
-  nudgeDelaySeconds: number; autoResume: { enabled: boolean; minutes: number };
+  nudgeDelaySeconds: number; maxConsecutiveNudges: number; autoResume: { enabled: boolean; minutes: number };
 };
 
-const DefaultSettings: JukeSettings = { enabled: true, jukes: JukeIds, revision: "default", nudgeDelaySeconds: 15, autoResume: { enabled: true, minutes: 5 } };
+const DefaultSettings: JukeSettings = { enabled: true, jukes: JukeIds, revision: "default", nudgeDelaySeconds: 15, maxConsecutiveNudges: DefaultMaxNudges, autoResume: { enabled: true, minutes: 5 } };
 
 /** Stable row ids: each agent has one live nudge row and one pause row, replaced in place. */
 // The app updates a plugin row in place when its id repeats, so each nudge and pause notice needs
@@ -187,8 +186,8 @@ export function originalAutomaticContribution(
         if (!(await current())) return;
         // The agent's reply to a nudge is judged like any turn, but Juke stops after a few nudges in a
         // row without a new message from the user, so it can never nag in a loop.
-        if (consecutiveFollowUps(timeline) >= MaxConsecutiveFollowUps) {
-          console.log("[juke] assessment skipped: follow-up limit reached", { agentId, limit: MaxConsecutiveFollowUps });
+        if (consecutiveFollowUps(timeline) >= preferences.maxConsecutiveNudges) {
+          console.log("[juke] assessment skipped: follow-up limit reached", { agentId, limit: preferences.maxConsecutiveNudges });
           return;
         }
         const checks = delegation && !strict ? ["abandoned-after-delegation" as const] : preferences.jukes;

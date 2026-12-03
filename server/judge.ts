@@ -106,7 +106,7 @@ export function isJukeFollowUp(timeline: readonly AgentTimelineItem[]): boolean 
   return false;
 }
 
-/** Nudges in a row without a new message from the user; Juke stops at `MaxConsecutiveFollowUps`. */
+/** Nudges in a row without a new message from the user; Juke stops at the user's `maxConsecutiveNudges` setting. */
 export function consecutiveFollowUps(timeline: readonly AgentTimelineItem[]): number {
   let count = 0;
   for (let index = timeline.length - 1; index >= 0; index -= 1) {
@@ -117,7 +117,6 @@ export function consecutiveFollowUps(timeline: readonly AgentTimelineItem[]): nu
   }
   return count;
 }
-export const MaxConsecutiveFollowUps = 3;
 
 /** Sent when the judge answers twice without a valid verdict: completion is not assumed. */
 export const UnconfirmedFollowUp = "Completion is unconfirmed. State how each of the user's asks is completed, with the evidence for it, and finish any that are not.";
