@@ -24,7 +24,7 @@ function useNow(active: boolean): number {
 const OUTCOME: Record<Exclude<NudgeRow["state"], "pending">, string> = {
   sent: "Juke nudged the agent",
   canceled: "Juke nudge canceled",
-  superseded: "Juke nudge withdrawn: the agent started another turn",
+  superseded: "Juke nudge withdrawn: the assessment is out of date",
   paused: "Juke nudge withdrawn: Juke is paused for this agent",
 };
 

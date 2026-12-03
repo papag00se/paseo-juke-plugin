@@ -113,25 +113,29 @@ export function isJukeFollowUp(timeline: readonly AgentTimelineItem[]): boolean 
   return false;
 }
 
-/** Nudges in a row without a new message from the user; Juke stops at the user's `maxConsecutiveNudges` setting. */
-export function consecutiveFollowUps(timeline: readonly AgentTimelineItem[]): number {
-  let count = 0;
+/** Delivered nudges after the user's last real message, newest first. */
+export function recentFollowUps(timeline: readonly AgentTimelineItem[]): string[] {
+  const actions: string[] = [];
   for (let index = timeline.length - 1; index >= 0; index -= 1) {
     const item = timeline[index];
     if (item.type !== "user_message") continue;
-    if (item.text.startsWith(JukeFollowUpPrefix)) count += 1;
+    if (item.text.startsWith(JukeFollowUpPrefix)) actions.push(item.text.slice(JukeFollowUpPrefix.length));
     else if (!isGeneratedMessage(item.text)) break;
   }
-  return count;
+  return actions;
 }
 
-/** Sent when the judge answers twice without a valid verdict: completion is not assumed. */
+export function repeatsFollowUp(recent: readonly string[], action: string): boolean {
+  const normalize = (text: string) => text.trim().replace(/\s+/g, " ");
+  const next = normalize(action);
+  return recent.some(text => normalize(text) === next);
+}
 
 const SupportingEvidenceBudget = 48_000;
 
 /** These are known generated envelopes, not a reliable sender identity. */
 export function isGeneratedMessage(text: string): boolean {
-  return text.startsWith(JukeFollowUpPrefix) || text.trimStart().startsWith("<paseo-system>");
+  return text.startsWith(JukeFollowUpPrefix) || /^<paseo-system(?:\s|>)/.test(text.trimStart());
 }
 
 function boundedText(text: string, limit: number): string {

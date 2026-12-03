@@ -13,7 +13,8 @@ import { Jukes, JukeIds, type JukeId } from "./shared/jukes";
 import { cancelNudge, pauseAgent, resumeAgent, sendNudgeNow, type NudgeRow, type PauseRow, type VerdictRow, oneLine } from "./shared/nudge";
 import { NudgeQueue, PauseBook } from "./server/nudges";
 import {
-  consecutiveFollowUps,
+  recentFollowUps,
+  repeatsFollowUp,
   initialJudgeMessage,
   JukeFollowUpPrefix,
   judgeInstructions,
@@ -182,9 +183,9 @@ export function originalAutomaticContribution(
         // complete canonical history so earlier user direction is never silently dropped.
         const timeline = delegation ? delegation.timeline : await parentTimeline(paseo, agentId);
         if (!(await current())) return;
-        // The agent's reply to a nudge is judged like any turn, but Juke stops after a few nudges in a
-        // row without a new message from the user, so it can never nag in a loop.
-        if (consecutiveFollowUps(timeline) >= preferences.maxConsecutiveNudges) {
+        // Keep the user-configured total budget, separately from the no-repeat rule for one action.
+        const previousActions = recentFollowUps(timeline);
+        if (previousActions.length >= preferences.maxConsecutiveNudges) {
           console.log("[juke] assessment skipped: follow-up limit reached", { agentId, limit: preferences.maxConsecutiveNudges });
           await appendRow(paseo, agentId, { id: newRowId("verdict", agentId), kind: "verdict", data: { reason: `${preferences.maxConsecutiveNudges} nudges in a row reached; waiting for your next message.` } });
           return;
@@ -302,6 +303,10 @@ export function originalAutomaticContribution(
         if (!(allowed as readonly string[]).includes(verdict.pattern)) {
           console.log("[juke] continuation skipped: juke turned off", { agentId, pattern: verdict.pattern });
           await explain(`${Jukes.find(juke => juke.id === verdict.pattern)?.title ?? verdict.pattern} is turned off in settings.`);
+          return;
+        }
+        if (repeatsFollowUp(previousActions, verdict.followUp)) {
+          console.log("[juke] continuation skipped: same action already sent since last user message", { agentId, pattern: verdict.pattern });
           return;
         }
         await deliverNudge(paseo, agentId, verdict.pattern, verdict.followUp, preferences.nudgeDelaySeconds * 1000, preferences, current);

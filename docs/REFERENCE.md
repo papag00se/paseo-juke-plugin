@@ -47,7 +47,7 @@ An agent is strict when it carries the label `juke.profile=strict`, or when anot
 
 ## Follow-ups and undecidable verdicts
 
-The agent's reply to a nudge is judged like any other turn. After `maxConsecutiveNudges` nudges in a row (default 10; 1–100, set in settings) with no new message from the user, Juke stops assessing that agent until the user writes again, so it can never nag in a loop. If the verdict is still unreadable after one retry, Juke reports that it could not confirm a verdict and sends no follow-up. It does not ask the agent to account for the whole ledger, run a proof-gathering loop, or assume completion.
+The agent's reply to a nudge is judged like any other turn. Juke does not send the same action twice after the user's last message (ignoring whitespace); system notices do not reset this guard. This catches exact repeats without guessing whether different instructions mean the same thing. After `maxConsecutiveNudges` nudges in a row (default 10; 1–100, set in settings) with no new message from the user, Juke stops assessing that agent until the user writes again. If the verdict is still unreadable after one retry, Juke reports that it could not confirm a verdict and sends no follow-up. It does not ask the agent to account for the whole ledger, run a proof-gathering loop, or assume completion.
 
 ## Development
 
