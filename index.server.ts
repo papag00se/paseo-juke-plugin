@@ -9,8 +9,8 @@ import { profileFor, type ResolvedProfile } from "./server/profiles";
 import { awaitFinishNotification, type FinishNotificationTiming } from "./server/finish-notifications";
 import { isRoleOrchestrated, isRoleOrchestratorHelper } from "./server/ownership";
 import { configuredJudge, DefaultMaxNudges, enabledJukes, preferences, type JudgeChoice } from "./shared/settings";
-import { JukeIds, type JukeId } from "./shared/jukes";
-import { cancelNudge, pauseAgent, resumeAgent, sendNudgeNow, type NudgeRow, type PauseRow } from "./shared/nudge";
+import { Jukes, JukeIds, type JukeId } from "./shared/jukes";
+import { cancelNudge, pauseAgent, resumeAgent, sendNudgeNow, type NudgeRow, type PauseRow, type VerdictRow, oneLine } from "./shared/nudge";
 import { NudgeQueue, PauseBook } from "./server/nudges";
 import {
   consecutiveFollowUps,
@@ -60,7 +60,7 @@ const DefaultSettings: JukeSettings = { enabled: true, jukes: JukeIds, revision:
 /** Stable row ids: each agent has one live nudge row and one pause row, replaced in place. */
 // The app updates a plugin row in place when its id repeats, so each nudge and pause notice needs
 // its own id; reusing one per agent rewrote the old row far up the history instead of showing a new one.
-const newRowId = (kind: "nudge" | "pause", agentId: string) => `${kind}:${agentId}:${randomUUID()}`;
+const newRowId = (kind: "nudge" | "pause" | "verdict", agentId: string) => `${kind}:${agentId}:${randomUUID()}`;
 
 export function originalAutomaticContribution(
   server: PluginServerContext,
@@ -79,7 +79,7 @@ export function originalAutomaticContribution(
   void sessions.load().then(() => { for (const id of sessions.judgeIds()) ownJudgeIds.add(id); });
   const nudges = new NudgeQueue({ log: (message, detail) => console.error(message, detail) });
   const pauses = new PauseBook();
-  const appendRow = (paseo: PluginHookContext["paseo"], agentId: string, row: { id: string; kind: "nudge"; data: NudgeRow } | { id: string; kind: "pause"; data: PauseRow }) =>
+  const appendRow = (paseo: PluginHookContext["paseo"], agentId: string, row: { id: string; kind: "nudge"; data: NudgeRow } | { id: string; kind: "pause"; data: PauseRow } | { id: string; kind: "verdict"; data: VerdictRow }) =>
     paseo.agents.ref(agentId).timeline.append({ type: "plugin", id: row.id, kind: row.kind, version: 1, data: row.data })
       .then(() => undefined, error => console.error("[juke] failed to show timeline row", { agentId, error }));
 
@@ -188,6 +188,7 @@ export function originalAutomaticContribution(
         // row without a new message from the user, so it can never nag in a loop.
         if (consecutiveFollowUps(timeline) >= preferences.maxConsecutiveNudges) {
           console.log("[juke] assessment skipped: follow-up limit reached", { agentId, limit: preferences.maxConsecutiveNudges });
+          await appendRow(paseo, agentId, { id: newRowId("verdict", agentId), kind: "verdict", data: { reason: `${preferences.maxConsecutiveNudges} nudges in a row reached; waiting for your next message.` } });
           return;
         }
         const checks = delegation && !strict ? ["abandoned-after-delegation" as const] : preferences.jukes;
@@ -296,11 +297,14 @@ export function originalAutomaticContribution(
           rationale: verdict.rationale,
           openAsks: open.length,
         });
-        if (verdict.decision !== "continue" || !verdict.followUp || !(await current())) return;
+        const explain = async (why: string) => { if (await current()) await appendRow(paseo, agentId, { id: newRowId("verdict", agentId), kind: "verdict", data: { reason: why } }); };
+        if (verdict.decision !== "continue" || !verdict.followUp) { await explain(oneLine(verdict.rationale)); return; }
+        if (!(await current())) return;
         // The judge is told which jukes are off; this enforces the user's choice if it strays.
         const allowed = strict ? [...preferences.jukes, UnfinishedAsk] : delegation ? ["abandoned-after-delegation"] : preferences.jukes;
         if (!(allowed as readonly string[]).includes(verdict.pattern)) {
           console.log("[juke] continuation skipped: juke turned off", { agentId, pattern: verdict.pattern });
+          await explain(`${Jukes.find(juke => juke.id === verdict.pattern)?.title ?? verdict.pattern} is turned off in settings.`);
           return;
         }
         await deliverNudge(paseo, agentId, verdict.pattern, verdict.followUp, open, preferences.nudgeDelaySeconds * 1000, preferences, current);
