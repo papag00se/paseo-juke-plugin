@@ -15,7 +15,6 @@ import { NudgeQueue, PauseBook } from "./server/nudges";
 import {
   consecutiveFollowUps,
   initialJudgeMessage,
-  UnconfirmedFollowUp,
   JukeFollowUpPrefix,
   judgeInstructions,
   JukeJudgeLabel,
@@ -25,7 +24,6 @@ import {
   permitsJudgeSelection,
   UnfinishedAsk,
   VerdictRetryPrompt,
-  type Ask,
   type JudgeProfile,
   type Verdict,
 } from "./server/judge";
@@ -279,12 +277,12 @@ export function originalAutomaticContribution(
         });
         if (!outcome) return;
         const { verdict, ledger, judgeId } = outcome;
-        const open = ledger.filter((ask) => ask.status === "open");
+        const explain = async (why: string) => {
+          if (!(await current())) { console.log("[juke] reason line skipped: assessment superseded", { agentId }); return; }
+          await appendRow(paseo, agentId, { id: newRowId("verdict", agentId), kind: "verdict", data: { reason: why } });
+        };
         if (!verdict) {
-          // Fail closed: an undecidable verdict never passes as completion. Asking the agent to account
-          // for each ask also puts them in the conversation for the next judgement.
-          if (!(await current())) return;
-          await deliverNudge(paseo, agentId, strict ? UnfinishedAsk : "claimed-done-but-not", UnconfirmedFollowUp, open, preferences.nudgeDelaySeconds * 1000, preferences, current);
+          await explain("Juke could not confirm a verdict and sent no follow-up.");
           return;
         }
         console.log("[juke] assessment completed", {
@@ -295,12 +293,8 @@ export function originalAutomaticContribution(
           decision: verdict.decision,
           pattern: verdict.pattern,
           rationale: verdict.rationale,
-          openAsks: open.length,
+          openAsks: ledger.filter(ask => ask.status === "open").length,
         });
-        const explain = async (why: string) => {
-          if (!(await current())) { console.log("[juke] reason line skipped: assessment superseded", { agentId }); return; }
-          await appendRow(paseo, agentId, { id: newRowId("verdict", agentId), kind: "verdict", data: { reason: why } });
-        };
         if (verdict.decision !== "continue" || !verdict.followUp) { await explain(oneLine(verdict.rationale)); return; }
         if (!(await current())) return;
         // The judge is told which jukes are off; this enforces the user's choice if it strays.
@@ -310,16 +304,14 @@ export function originalAutomaticContribution(
           await explain(`${Jukes.find(juke => juke.id === verdict.pattern)?.title ?? verdict.pattern} is turned off in settings.`);
           return;
         }
-        await deliverNudge(paseo, agentId, verdict.pattern, verdict.followUp, open, preferences.nudgeDelaySeconds * 1000, preferences, current);
+        await deliverNudge(paseo, agentId, verdict.pattern, verdict.followUp, preferences.nudgeDelaySeconds * 1000, preferences, current);
       } catch (error) {
         console.error("[juke] inference judge failed", { agentId, error });
       }
     })();
   };
 
-  /** The nudge restates the open asks, so an agent whose context was compacted gets them back. */
-  const deliverNudge = async (paseo: PluginHookContext["paseo"], agentId: string, pattern: string, followUp: string, open: readonly Ask[], delayMs: number, preferences: JukeSettings, current: () => Promise<boolean> = async () => true) => {
-    const reminder = open.length ? `\n\nOpen items from the user's requests:\n${open.slice(0, 20).map((ask) => `- ${ask.item}`).join("\n")}` : "";
+  const deliverNudge = async (paseo: PluginHookContext["paseo"], agentId: string, pattern: string, followUp: string, delayMs: number, preferences: JukeSettings, current: () => Promise<boolean> = async () => true) => {
     const rowId = newRowId("nudge", agentId);
     await nudges.enqueue({
       agentId,
@@ -328,9 +320,7 @@ export function originalAutomaticContribution(
       delayMs,
       publish: row => appendRow(paseo, agentId, { id: rowId, kind: "nudge", data: row }),
       stillCurrent: async () => (await current()) && !pauses.isPaused(agentId, preferences.autoResume),
-      deliver: () => paseo.agents.ref(agentId).send(
-        `${JukeFollowUpPrefix} ${followUp}${reminder}\n\nCarry this out now. Do not stop at a plan or promise; if you are truly blocked, ask the user one specific question.`,
-      ).then(() => undefined),
+      deliver: () => paseo.agents.ref(agentId).send(`${JukeFollowUpPrefix} ${followUp}`).then(() => undefined),
     });
   };
 

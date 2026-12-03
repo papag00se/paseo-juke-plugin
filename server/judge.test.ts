@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { isDelegatedAgent } from "@getpaseo/protocol/agent-labels";
-import { evidence, isJukeFollowUp, JukeFollowUpPrefix, judgeLabels, judgePrompt, parseVerdict } from "./judge";
+import { evidence, isJukeFollowUp, JukeFollowUpPrefix, judgeLabels, judgePrompt, parseVerdict, type Ask } from "./judge";
+import { mergeLedger } from "./judge-sessions";
 import { JukeIds, Jukes } from "../shared/jukes";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 
@@ -98,6 +99,57 @@ describe("parseVerdict", () => {
 
   it("rejects a continue with an empty rationale", () => {
     expect(parseVerdict('{"decision":"continue","rationale":""}')).toBeNull();
+  });
+});
+
+describe("work ledger", () => {
+  it("closes duplicate cache work without closing throughput or losing the viewport receipt", () => {
+    const previous: Ask[] = [
+      { item: "Demonstrate live exact-repeat cache hits", status: "open" },
+      { item: "Prove the repeat cache hit", status: "open" },
+      { item: "Prove two-jobs-per-card throughput", status: "open" },
+      { item: "Install viewport-first", status: "done", evidence: "593d0a1: 60 installed-tree tests passed" },
+      { item: "Keep SH1090 refused", status: "open" },
+    ];
+    const action = "Compare only matched geometry archives; do not launch Daz.";
+    const verdict = parseVerdict(JSON.stringify({
+      decision: "continue", pattern: "unfinished-ask", rationale: "The archive comparison is still open.", followUp: action,
+      asks: [
+        { item: "Demonstrate live exact-repeat cache hits", status: "done", evidence: "Live repeats hit in 2 s and 3 s", replaces: [1] },
+        { item: "Keep SH1090 refused", status: "constraint" },
+      ],
+    }));
+    expect(verdict?.decision).toBe("continue");
+    expect(mergeLedger(previous, verdict?.asks)).toEqual([
+      { ...previous[0], status: "done", evidence: "Live repeats hit in 2 s and 3 s" },
+      previous[2], previous[3], { ...previous[4], status: "constraint" },
+    ]);
+  });
+
+  it("does not reopen or forget a verified receipt when evidence is absent", () => {
+    const done: Ask = { item: "Verify /process at revision A", status: "done", evidence: "HTTP 200 at A" };
+    const prior = [done, { item: "Keep production paused", status: "constraint" } satisfies Ask];
+    expect(mergeLedger(prior, [
+      { item: "Verify deployment at A", status: "open", replaces: [0] },
+      { item: "Verify /process at revision B", status: "done" },
+    ])).toEqual([...prior, { item: "Verify /process at revision B", status: "unverified" }]);
+    expect(mergeLedger(prior, [{ item: done.item, status: "open", evidence: "User requested a new check of A after replacing the live process" }])[0]?.status).toBe("open");
+  });
+
+  it("ignores conflicting replacements instead of losing a task", () => {
+    const prior: Ask[] = [{ item: "Verify install", status: "open" }];
+    expect(mergeLedger(prior, [
+      { item: "Check the installed hashes", status: "open", replaces: [0] },
+      { item: "The install was canceled", status: "withdrawn", evidence: "User canceled", replaces: [0] },
+    ])).toEqual(prior);
+  });
+
+  it("does not evict an existing constraint when the ledger is full", () => {
+    const prior: Ask[] = [
+      ...Array.from({ length: 59 }, (_, id): Ask => ({ item: `Work ${id}`, status: "open" })),
+      { item: "Do not install", status: "constraint" },
+    ];
+    expect(mergeLedger(prior, [{ item: "A new suggested test", status: "open" }])).toEqual(prior);
   });
 });
 

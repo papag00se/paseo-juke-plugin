@@ -32,6 +32,7 @@ const MaxLedgerItems = 60;
 const storePath = () => join(process.env.PASEO_HOME || join(homedir(), ".paseo"), "plugin-data", "juke-sessions.json");
 
 export class JudgeSessions {
+  private readonly path = storePath();
   private sessions = new Map<string, JudgeSession>();
   private loaded: Promise<void> | null = null;
   private writing = Promise.resolve();
@@ -40,7 +41,7 @@ export class JudgeSessions {
   load(): Promise<void> {
     this.loaded ??= (async () => {
       try {
-        const raw = JSON.parse(await readFile(storePath(), "utf8")) as Record<string, JudgeSession>;
+        const raw = JSON.parse(await readFile(this.path, "utf8")) as Record<string, JudgeSession>;
         for (const [agentId, session] of Object.entries(raw ?? {})) {
           if (session && typeof session === "object") this.sessions.set(agentId, { judgeId: session.judgeId ?? null, key: session.key ?? null, judgedItems: session.judgedItems ?? 0, sentChars: session.sentChars ?? 0, ledger: Array.isArray(session.ledger) ? session.ledger : [] });
         }
@@ -63,10 +64,10 @@ export class JudgeSessions {
     this.sessions.set(agentId, session);
     const snapshot = JSON.stringify(Object.fromEntries(this.sessions), null, 1);
     this.writing = this.writing.then(async () => {
-      await mkdir(dirname(storePath()), { recursive: true });
-      const temporary = `${storePath()}.tmp-${process.pid}-${randomUUID()}`;
+      await mkdir(dirname(this.path), { recursive: true });
+      const temporary = `${this.path}.tmp-${process.pid}-${randomUUID()}`;
       await writeFile(temporary, snapshot);
-      await rename(temporary, storePath());
+      await rename(temporary, this.path);
     }).catch((error) => console.error("[juke] could not save judge sessions", error));
     await this.writing;
   }
@@ -88,16 +89,48 @@ export class JudgeSessions {
   }
 }
 
-/**
- * The judge rewrites the ledger each verdict. An item it silently dropped is kept, so a ledger can
- * only shrink by the judge marking items done or blocked, or by naming the ids a merged entry
- * absorbs in `replaces`. That explicit merge is how restated duplicates are consolidated.
- */
+/** Apply evidence-backed changes to the existing ledger, never replace it with a model snapshot. */
 export function mergeLedger(previous: readonly Ask[], next: readonly ReturnedAsk[] | undefined): Ask[] {
-  if (!next) return [...previous];
-  const merged = new Set(next.flatMap((ask) => ask.replaces ?? []).filter((id) => id < previous.length));
-  const returned: Ask[] = next.map(({ item, status }) => ({ item, status }));
-  const seen = new Set(returned.map((ask) => ask.item.toLowerCase()));
-  const kept = previous.filter((ask, id) => ask.status === "open" && !merged.has(id) && !seen.has(ask.item.toLowerCase()));
-  return [...returned, ...kept].slice(0, MaxLedgerItems);
+  if (!next?.length) return [...previous];
+  const key = (item: string) => item.trim().replace(/\s+/g, " ").toLowerCase();
+  const updates = next.map(({ replaces = [], ...ask }) => {
+    const ids = new Set(replaces);
+    previous.forEach((prior, id) => { if (key(prior.item) === key(ask.item)) ids.add(id); });
+    return { ask, ids };
+  });
+  // A malformed or conflicting model patch cannot consume a prior entry.
+  const names = new Set<string>();
+  const claimed = new Set<number>();
+  for (const { ask, ids } of updates) {
+    const name = key(ask.item);
+    if (names.has(name)) return [...previous];
+    names.add(name);
+    for (const id of ids) {
+      if (!Number.isInteger(id) || id < 0 || id >= previous.length || claimed.has(id)) return [...previous];
+      claimed.add(id);
+    }
+  }
+
+  const revised = new Map<number, Ask | null>();
+  const additions: Ask[] = [];
+  for (const { ask, ids } of updates) {
+    const receipt = ask.evidence?.trim();
+    const protectedStatus = [...ids].some(id => {
+      const status = previous[id]!.status;
+      return status === "done" || status === "withdrawn" || (status === "constraint" && ask.status !== "constraint");
+    });
+    if (!receipt && (protectedStatus || ask.status === "withdrawn")) continue;
+    const entry: Ask = !receipt && ask.status === "done" ? { item: ask.item, status: "unverified" } : ask;
+    if (ids.size === 0) additions.push(entry);
+    else {
+      const first = Math.min(...ids);
+      for (const id of ids) revised.set(id, id === first ? entry : null);
+    }
+  }
+  const retained = previous.flatMap((entry, id) => {
+    const update = revised.get(id);
+    return update === null ? [] : [update ?? entry];
+  });
+  // A new entry must not evict a constraint or a completion receipt already on file.
+  return [...retained, ...additions.slice(0, Math.max(0, MaxLedgerItems - retained.length))];
 }

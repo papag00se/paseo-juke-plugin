@@ -157,9 +157,25 @@ test("for every juke, turning it off alone blocks its continuation and keeps the
   }
 });
 
-test("a continuation for a juke that is still on is sent", async t => {
-  const h = setup(t, { judgeValues: { disabledJukes: ["announced-then-stopped"] }, result: continueAs("paused-on-its-own") }); await h.fire();
-  assert.equal(h.sent.length, 1);
+test("an enabled continuation sends only the next action, not the work ledger", async t => {
+  const result = continueAs("paused-on-its-own");
+  result.lastMessage = JSON.stringify({ ...JSON.parse(result.lastMessage), asks: [
+    { item: "Take a throughput measurement", status: "open" },
+    { item: "Demonstrate exact-repeat cache reuse", status: "done", evidence: "Two live hits" },
+    { item: "Do not reopen live sessions", status: "constraint" },
+  ] });
+  const h = setup(t, { judgeValues: { disabledJukes: ["announced-then-stopped"] }, result });
+  await h.fire();
+  assert.deepEqual(h.sent, [{ id: "original", message: "[Juke assessment] Finish the requested work." }]);
+});
+
+test("an unreadable verdict is reported after retry without assigning work", async t => {
+  t.mock.method(console, "error", () => {});
+  const h = setup(t, { result: { status: "idle", lastMessage: "not a verdict" } });
+  await h.fire();
+  assert.deepEqual(h.sent, []);
+  assert.deepEqual(h.archived, ["judge"]);
+  assert.equal(h.rows.find(row => row.kind === "verdict")?.data.reason, "Juke could not confirm a verdict and sent no follow-up.");
 });
 
 test("with every juke turned off, no judge runs", async t => {

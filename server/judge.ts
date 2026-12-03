@@ -25,7 +25,11 @@ export const UnfinishedAsk = "unfinished-ask";
 const PatternIds = [...JukeIds, UnfinishedAsk] as const;
 
 /** One durable entry of an agent's ask ledger, maintained by the judge across turns. */
-const askSchema = z.object({ item: z.string().trim().min(1).max(600), status: z.enum(["open", "done", "blocked"]) });
+const askSchema = z.object({
+  item: z.string().trim().min(1).max(600),
+  status: z.enum(["open", "done", "blocked", "unverified", "constraint", "withdrawn"]),
+  evidence: z.string().trim().min(1).max(800).optional(),
+});
 export type Ask = z.output<typeof askSchema>;
 /** What the judge returns: an ask may also name the ids of earlier entries it merges, so duplicates can be consolidated explicitly. */
 const returnedAskSchema = askSchema.extend({ replaces: z.array(z.number().int().min(0)).max(60).optional().catch(undefined) });
@@ -39,7 +43,7 @@ const verdictSchema = z.discriminatedUnion("decision", [
     // Required: the user's per-juke toggles decide whether a continuation is allowed.
     pattern: z.enum(PatternIds),
     rationale: z.string().min(1).max(2_000),
-    followUp: z.string().min(1).max(4_000).optional(),
+    followUp: z.string().trim().min(1).max(4_000).optional(),
     asks: asksField,
   }),
   z.object({
@@ -122,7 +126,6 @@ export function consecutiveFollowUps(timeline: readonly AgentTimelineItem[]): nu
 }
 
 /** Sent when the judge answers twice without a valid verdict: completion is not assumed. */
-export const UnconfirmedFollowUp = "Completion is unconfirmed. State how each of the user's asks is completed, with the evidence for it, and finish any that are not.";
 
 const SupportingEvidenceBudget = 48_000;
 
@@ -199,14 +202,14 @@ export function evidence(timeline: readonly AgentTimelineItem[]): string {
 
 export type JudgeProfile = "default" | "strict";
 
-const LedgerInstruction = `Also return "asks" in the same JSON object: the complete ask ledger for this agent. List every user request, acceptance criterion, standing direction and authorization limit that is still relevant, each under 30 words, with status "open", "done" or "blocked". Start from the current ledger, add items from new user messages, and update statuses from the evidence. Each current entry has an "id". When several entries restate the same request, standing direction or limit, return one entry with the clearest wording and list the ids it absorbs in "replaces":[ids]. Merge only entries with the same meaning and scope; never merge distinct work, and never list an id you did not fold in. An entry you neither return nor list in "replaces" is kept as it was. Drop an item only when the user explicitly withdrew or replaced it. At most 30 items.`;
+const LedgerInstruction = `Return "asks" as updates to the current work ledger, not a fresh list. Each entry needs "item" (one independently verifiable outcome or one rule, under 30 words) and "status": "open" for evidenced unfinished work, "done" for verified completion, "blocked" for a known blocker, "unverified" when evidence is missing, "constraint" for standing directions or limits, or "withdrawn" for explicit user cancellation. Include brief "evidence" naming the receipt and its scope for done, the user instruction for withdrawal, or the new request or concrete counterevidence if reopening settled work. A prior receipt stands even if it is not in the recent timeline; use specific receipts supplied by the agent, not unsupported claims. Separate completed steps from remaining work: a verified cache hit does not prove concurrent throughput, and a past revision's checks need not be repeated to verify a new revision. Use "replaces":[ids] for reworded updates or equivalent duplicates only, never distinct outcomes. Leave unchanged entries out. Return at most 30 updates.`;
 
 /** Applies to every profile: the stop is judged against the whole ask, never against what the agent was last doing or the latest user message. */
-const WholeAskInstruction = ` Judge the stop against the ENTIRE ask, not against the work the agent was last doing and not against the latest user message. An agent that finished or reported on its latest subtask has not finished the ask while authorized open ledger items remain; do not leave it alone because that subtask, the last thing it examined, or a status report looks complete or reasonable. A question, status request, explanation request, style instruction or acknowledgement answers only itself: it does not withdraw, pause or finish earlier authorized requests. Only an explicit hold, cancellation, replacement or new limit does, and then only for the work it names. Before choosing "leave-alone", account for every open ledger item: each must be complete, genuinely blocked on the user or an external event, held by an explicit instruction, an unauthorized action, or covered by verified running work. If any authorized item is actionable now and none of those applies, choose "continue" with the listed check that fits, and name that item and its next concrete action in the followUp. This never overrides a turned-off check: a stop that matches behavior listed as turned off stays acceptable, so choose "leave-alone" for it and continue only for a separate problem that an enabled check covers.`;
+const WholeAskInstruction = ` Judge the stop against the ENTIRE ask, not against the work the agent was last doing and not against the latest user message. An agent that finished or reported on its latest subtask has not finished the ask while authorized open ledger items remain; do not leave it alone because that subtask, the last thing it examined, or a status report looks complete or reasonable. A question, status request, explanation request, style instruction or acknowledgement answers only itself: it does not withdraw, pause or finish earlier authorized requests. Only an explicit hold, cancellation, replacement or new limit does, and then only for the work it names. Before choosing "leave-alone", account for every open ledger item: distinguish complete, blocked, unverified, held, unauthorized, and already running work from a task that is demonstrably still actionable. If any authorized item is actionable now and none of those applies, choose "continue" with the listed check that fits, and name only one concrete next action in the followUp, with the constraints that apply to it. Do not attach a backlog, repeat verified work, or take action solely because evidence is missing. A standing constraint is not work. An unverified item is not a reason to continue. This never overrides a turned-off check: a stop that matches behavior listed as turned off stays acceptable, so choose "leave-alone" for it and continue only for a separate problem that an enabled check covers.`;
 
 const StrictInstruction = `This agent's owner requires the whole user ask to be completed, not only this turn's stop to be justified. Judge every open ledger item, not just the latest one. Choose "leave-alone" when every open item is either covered by verified in-flight work or genuinely needs the owner or an external event, and name each running child or blocker in the rationale. One running child never exempts unrelated runnable work.`;
 
-const UnfinishedAskRule = `${UnfinishedAsk}: An open ledger item remains that the agent can safely perform or advance now. Plans, strategy descriptions and reports of intended work are not work performed. A blocker on one item does not block the others. If repeated full runs produce changing or recurring failures, do not prescribe another generic rerun. Name the unmet criterion, the next concrete investigation or change, and the evidence it must produce, keeping the request active. A disproved hypothesis leads to the next most informative unresolved item, never to a terminal conclusion. Follow-up: name the specific open items and the next concrete action for each.`;
+const UnfinishedAskRule = `${UnfinishedAsk}: An open ledger item remains that the agent can safely perform or advance now. Plans, strategy descriptions and reports of intended work are not work performed. A blocker on one item does not block the others. If repeated full runs produce changing or recurring failures, do not prescribe another generic rerun. Name the unmet criterion, the next concrete investigation or change, and the evidence it must produce, keeping the request active. A disproved hypothesis leads to the next most informative unresolved item, never to a terminal conclusion. Follow-up: name one specific open item and its next concrete action.`;
 
 /**
  * The stable part of every judge session: instructions that do not change between turns, so a
@@ -236,7 +239,7 @@ function trailing(ledger: readonly Ask[], delegationEvidence?: string, liveConte
 
 /** The first message of a judge session: stable instructions, then the whole conversation. */
 export function initialJudgeMessage(instructions: string, timeline: readonly AgentTimelineItem[], ledger: readonly Ask[] = [], delegationEvidence?: string, liveContext?: string, earlierItems = 0): string {
-  const earlier = earlierItems > 0 ? `The ${earlierItems} earlier timeline items were already judged by a previous judge session; the ask ledger below carries the user's requests from them. Treat open ledger items as still requested.\n` : "";
+  const earlier = earlierItems > 0 ? `The ${earlierItems} earlier timeline items were already judged by a previous judge session; the ask ledger below carries the user's requests from them. Reconcile old ledger entries against receipts and rules; do not assume an old open label still describes runnable work.\n` : "";
   return `${instructions}\n\nConversation evidence:\n${earlier}${evidence(timeline)}${trailing(ledger, delegationEvidence, liveContext)}`;
 }
 
