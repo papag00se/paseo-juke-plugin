@@ -35,7 +35,7 @@ Each judged agent keeps one judge session. The first message holds the stable in
 
 A verdict can return `asks` as updates to the agent's work ledger. Each row describes one outcome (`open`, `done`, `blocked`, `unverified`, or `withdrawn`) or a standing `constraint`, which is not unfinished work. A `done` update needs a short receipt covering the exact outcome or revision; missing support is `unverified`, not a request to redo the work. Old completed or withdrawn rows are not reopened without new evidence. A judge can name prior row IDs in `replaces` to update reworded entries or consolidate equivalent duplicates. Unmentioned rows and receipts survive, conflicting patches are ignored, and new rows cannot evict existing ones when the ledger is full. The judge interprets the receipts; the plugin does not independently verify the underlying artifacts. Existing ledger rows still load, with no migration rewrite. Sessions and ledgers live in `plugin-data/juke-sessions.json`.
 
-A nudge carries one specific next action and any constraints relevant to it, not the ledger. For example, a proved exact-repeat cache hit stays closed while concurrent throughput remains a separate outcome.
+A nudge carries the work the agent can act on now. It can be one action, an ordered list, or a group of independent tasks to run in parallel. Completed, blocked, disproven, withdrawn, unverified and already-running work stay off that list. Standing rules apply to the relevant actions but are not tasks of their own. For example, a proved exact-repeat cache hit stays closed while concurrent throughput may be assigned separately.
 
 Caches expire after minutes, so an agent with long gaps between turns starts cold; the ledger keeps that cost small rather than resending everything.
 
@@ -47,7 +47,7 @@ An agent is strict when it carries the label `juke.profile=strict`, or when anot
 
 ## Follow-ups and undecidable verdicts
 
-The agent's reply to a nudge is judged like any other turn. Juke does not send the same action twice after the user's last message (ignoring whitespace); system notices do not reset this guard. This catches exact repeats without guessing whether different instructions mean the same thing. After `maxConsecutiveNudges` nudges in a row (default 10; 1–100, set in settings) with no new message from the user, Juke stops assessing that agent until the user writes again. If the verdict is still unreadable after one retry, Juke reports that it could not confirm a verdict and sends no follow-up. It does not ask the agent to account for the whole ledger, run a proof-gathering loop, or assume completion.
+The agent's reply to a nudge is judged like any other turn. Juke does not send identical follow-up text twice after the user's last message (ignoring whitespace); system notices do not reset this guard. This catches exact repeats without guessing whether different instructions mean the same thing. After `maxConsecutiveNudges` nudges in a row (default 10; 1–100, set in settings) with no new message from the user, Juke stops assessing that agent until the user writes again. If the verdict is still unreadable after one retry, Juke reports that it could not confirm a verdict and sends no follow-up. It does not ask the agent to account for the whole ledger, run a proof-gathering loop, or assume completion.
 
 ## Development
 
