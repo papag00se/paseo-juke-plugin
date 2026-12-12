@@ -149,7 +149,8 @@ describe("work ledger", () => {
       ...Array.from({ length: 59 }, (_, id): Ask => ({ item: `Work ${id}`, status: "open" })),
       { item: "Do not install", status: "constraint" },
     ];
-    expect(mergeLedger(prior, [{ item: "A new suggested test", status: "open" }])).toEqual(prior);
+    const newRequest: Ask = { item: "Compare the delivered pages with the requested boards", status: "open" };
+    expect(mergeLedger(prior, [newRequest])).toEqual([...prior, newRequest]);
   });
 });
 

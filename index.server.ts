@@ -190,6 +190,7 @@ export function originalAutomaticContribution(
           await appendRow(paseo, agentId, { id: newRowId("verdict", agentId), kind: "verdict", data: { reason: `${preferences.maxConsecutiveNudges} nudges in a row reached; waiting for your next message.` } });
           return;
         }
+        const parentId = getParentAgentIdFromLabels(snapshot?.agent?.labels);
         const checks = delegation && !strict ? ["abandoned-after-delegation" as const] : preferences.jukes;
         const instructions = judgeInstructions(checks, preferences.prompt, preferences.jukes, profile);
         const thinking = choice?.thinkingOptionId ?? null;
@@ -215,7 +216,7 @@ export function originalAutomaticContribution(
           let sent = 0;
           let result: Awaited<ReturnType<ReturnType<typeof paseo.agents.ref>["run"]>> | null = null;
           if (session.judgeId && session.key === key && session.judgedItems <= timeline.length && session.sentChars < RotateAfterChars) {
-            const message = nextJudgeMessage(timeline.slice(session.judgedItems), session.ledger, delegation?.evidence, liveContext);
+            const message = nextJudgeMessage(timeline.slice(session.judgedItems), session.ledger, delegation?.evidence, liveContext, parentId);
             ownJudgeIds.add(session.judgeId);
             try {
               // Prompting the archived judge unarchives it; its saved conversation is the cached prefix.
@@ -230,8 +231,8 @@ export function originalAutomaticContribution(
             // A replacement judge session (rotation, a model or instruction change, a lost judge) starts
             // from the ask ledger and the recent conversation; only an agent's first judge reads it all.
             const seeded = session.judgedItems > 0 && session.ledger.length > 0;
-            const recent = seeded ? timeline.slice(-RecentItemsOnRestart) : timeline;
-            const message = initialJudgeMessage(instructions, recent, session.ledger, delegation?.evidence, liveContext, seeded ? timeline.length - recent.length : 0);
+            const recentStart = seeded && session.judgedItems <= timeline.length ? Math.max(0, Math.min(session.judgedItems, timeline.length - RecentItemsOnRestart)) : 0;
+            const message = initialJudgeMessage(instructions, timeline, session.ledger, delegation?.evidence, liveContext, recentStart, parentId);
             const reserved = randomUUID();
             ownJudgeIds.add(reserved);
             const judge = await paseo.workspaces.ref(event.agent.workspaceId!).agents.create({

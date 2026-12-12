@@ -27,7 +27,6 @@ export interface JudgeSession {
 export const RotateAfterChars = 400_000;
 /** A replacement judge session sees the ledger plus this many of the latest timeline items. */
 export const RecentItemsOnRestart = 60;
-const MaxLedgerItems = 60;
 
 const storePath = () => join(process.env.PASEO_HOME || join(homedir(), ".paseo"), "plugin-data", "juke-sessions.json");
 
@@ -131,6 +130,7 @@ export function mergeLedger(previous: readonly Ask[], next: readonly ReturnedAsk
     const update = revised.get(id);
     return update === null ? [] : [update ?? entry];
   });
-  // A new entry must not evict a constraint or a completion receipt already on file.
-  return [...retained, ...additions.slice(0, Math.max(0, MaxLedgerItems - retained.length))];
+  // The per-verdict patch is bounded. The durable history is not a FIFO or a fixed number of slots:
+  // keeping an old receipt must never prevent recording a later, distinct request.
+  return [...retained, ...additions];
 }
