@@ -1,4 +1,4 @@
-import type { PluginServerContext, PluginHookContext, PluginLifecycleEvents } from "@getpaseo/plugin/server";
+import type { PluginServerContext, PluginHookContext, PluginHookEvents } from "@getpaseo/plugin/server";
 import { getParentAgentIdFromLabels } from "@getpaseo/protocol/agent-labels";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import { randomUUID } from "node:crypto";
@@ -8,15 +8,14 @@ import { JudgeSessions, mergeLedger, RecentItemsOnRestart, RotateAfterChars } fr
 import { profileFor, type ResolvedProfile } from "./server/profiles";
 import { awaitFinishNotification, type FinishNotificationTiming } from "./server/finish-notifications";
 import { isRoleOrchestrated, isRoleOrchestratorHelper } from "./server/ownership";
-import { configuredJudge, enabledJukes, preferences, type JudgeChoice } from "./shared/settings";
-import { JukeIds, type JukeId } from "./shared/jukes";
-import { cancelNudge, pauseAgent, resumeAgent, sendNudgeNow, type NudgeRow, type PauseRow } from "./shared/nudge";
+import { configuredJudge, DefaultMaxNudges, enabledJukes, preferences, type JudgeChoice } from "./shared/settings";
+import { Jukes, JukeIds, type JukeId } from "./shared/jukes";
+import { cancelNudge, pauseAgent, resumeAgent, sendNudgeNow, type NudgeRow, type PauseRow, type VerdictRow, oneLine } from "./shared/nudge";
 import { NudgeQueue, PauseBook } from "./server/nudges";
 import {
-  consecutiveFollowUps,
+  recentFollowUps,
+  repeatsFollowUp,
   initialJudgeMessage,
-  MaxConsecutiveFollowUps,
-  UnconfirmedFollowUp,
   JukeFollowUpPrefix,
   judgeInstructions,
   JukeJudgeLabel,
@@ -26,7 +25,6 @@ import {
   permitsJudgeSelection,
   UnfinishedAsk,
   VerdictRetryPrompt,
-  type Ask,
   type JudgeProfile,
   type Verdict,
 } from "./server/judge";
@@ -45,7 +43,7 @@ export default function contribute(server: PluginServerContext) {
     const values = state.values;
     return {
       enabled: values.enabled, jukes: enabledJukes(values), prompt: values.judgePrompt, judge: configuredJudge(values), revision: `${epoch}:${state.revision}`,
-      nudgeDelaySeconds: values.nudgeDelaySeconds, autoResume: { enabled: values.pauseAutoResume, minutes: values.pauseAutoResumeMinutes },
+      nudgeDelaySeconds: values.nudgeDelaySeconds, maxConsecutiveNudges: values.maxConsecutiveNudges, autoResume: { enabled: values.pauseAutoResume, minutes: values.pauseAutoResumeMinutes },
     };
   });
   return () => { unsubscribe(); stop(); };
@@ -53,15 +51,15 @@ export default function contribute(server: PluginServerContext) {
 
 type JukeSettings = {
   enabled: boolean; jukes: readonly JukeId[]; prompt?: string; judge?: JudgeChoice | null; revision: string;
-  nudgeDelaySeconds: number; autoResume: { enabled: boolean; minutes: number };
+  nudgeDelaySeconds: number; maxConsecutiveNudges: number; autoResume: { enabled: boolean; minutes: number };
 };
 
-const DefaultSettings: JukeSettings = { enabled: true, jukes: JukeIds, revision: "default", nudgeDelaySeconds: 15, autoResume: { enabled: true, minutes: 5 } };
+const DefaultSettings: JukeSettings = { enabled: true, jukes: JukeIds, revision: "default", nudgeDelaySeconds: 15, maxConsecutiveNudges: DefaultMaxNudges, autoResume: { enabled: true, minutes: 5 } };
 
 /** Stable row ids: each agent has one live nudge row and one pause row, replaced in place. */
 // The app updates a plugin row in place when its id repeats, so each nudge and pause notice needs
 // its own id; reusing one per agent rewrote the old row far up the history instead of showing a new one.
-const newRowId = (kind: "nudge" | "pause", agentId: string) => `${kind}:${agentId}:${randomUUID()}`;
+const newRowId = (kind: "nudge" | "pause" | "verdict", agentId: string) => `${kind}:${agentId}:${randomUUID()}`;
 
 export function originalAutomaticContribution(
   server: PluginServerContext,
@@ -71,7 +69,7 @@ export function originalAutomaticContribution(
   const ownJudgeIds = new Set<string>();
   const generationByAgentId = new Map<string, number>();
   const delegationVersion = new Map<string, number>();
-  const pendingParents = new Map<string, { event: PluginLifecycleEvents["agent.turn_ended"]; context: PluginHookContext }>();
+  const pendingParents = new Map<string, { event: PluginHookEvents["agent.turn.after"]; context: PluginHookContext }>();
   const activeParents = new Set<string>();
   const seenChildTurns = new Set<string>();
   let stopped = false;
@@ -80,7 +78,7 @@ export function originalAutomaticContribution(
   void sessions.load().then(() => { for (const id of sessions.judgeIds()) ownJudgeIds.add(id); });
   const nudges = new NudgeQueue({ log: (message, detail) => console.error(message, detail) });
   const pauses = new PauseBook();
-  const appendRow = (paseo: PluginHookContext["paseo"], agentId: string, row: { id: string; kind: "nudge"; data: NudgeRow } | { id: string; kind: "pause"; data: PauseRow }) =>
+  const appendRow = (paseo: PluginHookContext["paseo"], agentId: string, row: { id: string; kind: "nudge"; data: NudgeRow } | { id: string; kind: "pause"; data: PauseRow } | { id: string; kind: "verdict"; data: VerdictRow }) =>
     paseo.agents.ref(agentId).timeline.append({ type: "plugin", id: row.id, kind: row.kind, version: 1, data: row.data })
       .then(() => undefined, error => console.error("[juke] failed to show timeline row", { agentId, error }));
 
@@ -106,7 +104,7 @@ export function originalAutomaticContribution(
     return next;
   };
 
-  const removeStarted = server.on("agent.turn_started", ({ agent }, { paseo }) => {
+  const removeStarted = server.addHook("agent.turn.before", async ({ agent }, { paseo }) => {
     if (ownJudgeIds.has(agent.id)) return;
     const startedAt = Date.now();
     void readSettings().then(settings => pauses.noteTurnStart(agent.id, settings.autoResume, startedAt), error => console.error("[juke] could not update pause activity", { agentId: agent.id, error }));
@@ -134,7 +132,7 @@ export function originalAutomaticContribution(
   });
 
   // Only the fields assessment reads, so a delegation review can stand in for a turn-ended event.
-  type AssessedTurn = { agent: Pick<PluginLifecycleEvents["agent.turn_ended"]["agent"], "id" | "workspaceId" | "provider">; turnId: string | null };
+  type AssessedTurn = { agent: Pick<PluginHookEvents["agent.turn.after"]["agent"], "id" | "workspaceId" | "provider">; turnId: string | null };
   type DelegationReview = { evidence: string; stillCurrent: () => Promise<boolean>; timeline: AgentTimelineItem[]; resolved: ResolvedProfile | null };
   const assess = (event: AssessedTurn, { paseo }: PluginHookContext, delegation?: DelegationReview) => {
     const generation = advance(event.agent.id);
@@ -185,12 +183,14 @@ export function originalAutomaticContribution(
         // complete canonical history so earlier user direction is never silently dropped.
         const timeline = delegation ? delegation.timeline : await parentTimeline(paseo, agentId);
         if (!(await current())) return;
-        // The agent's reply to a nudge is judged like any turn, but Juke stops after a few nudges in a
-        // row without a new message from the user, so it can never nag in a loop.
-        if (consecutiveFollowUps(timeline) >= MaxConsecutiveFollowUps) {
-          console.log("[juke] assessment skipped: follow-up limit reached", { agentId, limit: MaxConsecutiveFollowUps });
+        // Keep the user-configured total budget, separately from the no-repeat rule for one action.
+        const previousActions = recentFollowUps(timeline);
+        if (previousActions.length >= preferences.maxConsecutiveNudges) {
+          console.log("[juke] assessment skipped: follow-up limit reached", { agentId, limit: preferences.maxConsecutiveNudges });
+          await appendRow(paseo, agentId, { id: newRowId("verdict", agentId), kind: "verdict", data: { reason: `${preferences.maxConsecutiveNudges} nudges in a row reached; waiting for your next message.` } });
           return;
         }
+        const parentId = getParentAgentIdFromLabels(snapshot?.agent?.labels);
         const checks = delegation && !strict ? ["abandoned-after-delegation" as const] : preferences.jukes;
         const instructions = judgeInstructions(checks, preferences.prompt, preferences.jukes, profile);
         const thinking = choice?.thinkingOptionId ?? null;
@@ -216,7 +216,7 @@ export function originalAutomaticContribution(
           let sent = 0;
           let result: Awaited<ReturnType<ReturnType<typeof paseo.agents.ref>["run"]>> | null = null;
           if (session.judgeId && session.key === key && session.judgedItems <= timeline.length && session.sentChars < RotateAfterChars) {
-            const message = nextJudgeMessage(timeline.slice(session.judgedItems), session.ledger, delegation?.evidence, liveContext);
+            const message = nextJudgeMessage(timeline.slice(session.judgedItems), session.ledger, delegation?.evidence, liveContext, parentId);
             ownJudgeIds.add(session.judgeId);
             try {
               // Prompting the archived judge unarchives it; its saved conversation is the cached prefix.
@@ -231,8 +231,8 @@ export function originalAutomaticContribution(
             // A replacement judge session (rotation, a model or instruction change, a lost judge) starts
             // from the ask ledger and the recent conversation; only an agent's first judge reads it all.
             const seeded = session.judgedItems > 0 && session.ledger.length > 0;
-            const recent = seeded ? timeline.slice(-RecentItemsOnRestart) : timeline;
-            const message = initialJudgeMessage(instructions, recent, session.ledger, delegation?.evidence, liveContext, seeded ? timeline.length - recent.length : 0);
+            const recentStart = seeded && session.judgedItems <= timeline.length ? Math.max(0, Math.min(session.judgedItems, timeline.length - RecentItemsOnRestart)) : 0;
+            const message = initialJudgeMessage(instructions, timeline, session.ledger, delegation?.evidence, liveContext, recentStart, parentId);
             const reserved = randomUUID();
             ownJudgeIds.add(reserved);
             const judge = await paseo.workspaces.ref(event.agent.workspaceId!).agents.create({
@@ -279,12 +279,12 @@ export function originalAutomaticContribution(
         });
         if (!outcome) return;
         const { verdict, ledger, judgeId } = outcome;
-        const open = ledger.filter((ask) => ask.status === "open");
+        const explain = async (why: string) => {
+          if (!(await current())) { console.log("[juke] reason line skipped: assessment superseded", { agentId }); return; }
+          await appendRow(paseo, agentId, { id: newRowId("verdict", agentId), kind: "verdict", data: { reason: why } });
+        };
         if (!verdict) {
-          // Fail closed: an undecidable verdict never passes as completion. Asking the agent to account
-          // for each ask also puts them in the conversation for the next judgement.
-          if (!(await current())) return;
-          await deliverNudge(paseo, agentId, strict ? UnfinishedAsk : "claimed-done-but-not", UnconfirmedFollowUp, open, preferences.nudgeDelaySeconds * 1000, preferences, current);
+          await explain("Juke could not confirm a verdict and sent no follow-up.");
           return;
         }
         console.log("[juke] assessment completed", {
@@ -295,25 +295,29 @@ export function originalAutomaticContribution(
           decision: verdict.decision,
           pattern: verdict.pattern,
           rationale: verdict.rationale,
-          openAsks: open.length,
+          openAsks: ledger.filter(ask => ask.status === "open").length,
         });
-        if (verdict.decision !== "continue" || !verdict.followUp || !(await current())) return;
+        if (verdict.decision !== "continue" || !verdict.followUp) { await explain(oneLine(verdict.rationale)); return; }
+        if (!(await current())) return;
         // The judge is told which jukes are off; this enforces the user's choice if it strays.
         const allowed = strict ? [...preferences.jukes, UnfinishedAsk] : delegation ? ["abandoned-after-delegation"] : preferences.jukes;
         if (!(allowed as readonly string[]).includes(verdict.pattern)) {
           console.log("[juke] continuation skipped: juke turned off", { agentId, pattern: verdict.pattern });
+          await explain(`${Jukes.find(juke => juke.id === verdict.pattern)?.title ?? verdict.pattern} is turned off in settings.`);
           return;
         }
-        await deliverNudge(paseo, agentId, verdict.pattern, verdict.followUp, open, preferences.nudgeDelaySeconds * 1000, preferences, current);
+        if (repeatsFollowUp(previousActions, verdict.followUp)) {
+          console.log("[juke] continuation skipped: same action already sent since last user message", { agentId, pattern: verdict.pattern });
+          return;
+        }
+        await deliverNudge(paseo, agentId, verdict.pattern, verdict.followUp, preferences.nudgeDelaySeconds * 1000, preferences, current);
       } catch (error) {
         console.error("[juke] inference judge failed", { agentId, error });
       }
     })();
   };
 
-  /** The nudge restates the open asks, so an agent whose context was compacted gets them back. */
-  const deliverNudge = async (paseo: PluginHookContext["paseo"], agentId: string, pattern: string, followUp: string, open: readonly Ask[], delayMs: number, preferences: JukeSettings, current: () => Promise<boolean> = async () => true) => {
-    const reminder = open.length ? `\n\nOpen items from the user's requests:\n${open.slice(0, 20).map((ask) => `- ${ask.item}`).join("\n")}` : "";
+  const deliverNudge = async (paseo: PluginHookContext["paseo"], agentId: string, pattern: string, followUp: string, delayMs: number, preferences: JukeSettings, current: () => Promise<boolean> = async () => true) => {
     const rowId = newRowId("nudge", agentId);
     await nudges.enqueue({
       agentId,
@@ -322,13 +326,11 @@ export function originalAutomaticContribution(
       delayMs,
       publish: row => appendRow(paseo, agentId, { id: rowId, kind: "nudge", data: row }),
       stillCurrent: async () => (await current()) && !pauses.isPaused(agentId, preferences.autoResume),
-      deliver: () => paseo.agents.ref(agentId).send(
-        `${JukeFollowUpPrefix} ${followUp}${reminder}\n\nCarry this out now. Do not stop at a plan or promise; if you are truly blocked, ask the user one specific question.`,
-      ).then(() => undefined),
+      deliver: () => paseo.agents.ref(agentId).send(`${JukeFollowUpPrefix} ${followUp}`).then(() => undefined),
     });
   };
 
-  const reviewParent = (event: PluginLifecycleEvents["agent.turn_ended"], context: PluginHookContext, parentId = event.agent.parentAgentId) => {
+  const reviewParent = (event: PluginHookEvents["agent.turn.after"], context: PluginHookContext, parentId = event.agent.parentAgentId) => {
     if (!parentId || ownJudgeIds.has(event.agent.id) || event.outcome.kind === "canceled") return;
     changeDelegation(parentId);
     pendingParents.set(parentId, { event, context });
@@ -379,7 +381,7 @@ export function originalAutomaticContribution(
 
   // A judge only evaluates the text it is given. Any tool permission it raises is refused, so a
   // transcript that tries to talk the judge into running something gets nowhere.
-  const removePermission = server.on("agent.permission_requested", ({ agent, request }, { paseo }) => {
+  const removePermission = server.addHook("agent.permission.before", async ({ agent, request }, { paseo }) => {
     void (async () => {
       const isJudge = ownJudgeIds.has(agent.id)
         || (agent.parentAgentId !== null && Boolean((await paseo.agents.ref(agent.id).refresh())?.agent.labels?.[JukeJudgeLabel]));
@@ -392,7 +394,7 @@ export function originalAutomaticContribution(
     })().catch((error) => console.error("[juke] could not refuse a judge permission", { agentId: agent.id, error }));
   });
 
-  const removeEnded = server.on("agent.turn_ended", (event, context) => {
+  const removeEnded = server.addHook("agent.turn.after", async (event, context) => {
     if (ownJudgeIds.has(event.agent.id)) return;
     // A turn ending anywhere below an agent is activity for its pause. Touch before any review runs.
     pauses.noteTurnEnd(event.agent.id);

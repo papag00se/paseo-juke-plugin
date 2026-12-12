@@ -9,6 +9,7 @@ import { DefaultJudgePrompt, JudgePromptLimit } from "../shared/prompt";
 
 const SAME_AS_AGENT = "";
 const DelayChoices = [0, 5, 10, 15, 30, 60, 120];
+const NudgeLimitChoices = [1, 2, 3, 5, 10, 15, 20, 30, 50, 100];
 const ResumeChoices = [1, 2, 5, 10, 15, 30, 60, 120];
 /** Keep a saved value listed even if it isn't one of the presets. */
 const withCurrent = (choices: readonly number[], current: number) => choices.includes(current) ? choices : [...choices, current].sort((a, b) => a - b);
@@ -37,13 +38,16 @@ export function JukeSettings({ theme, layout }: PluginSurfaceProps) {
         <SettingsSelect label="Wait before nudging" value={String(values.nudgeDelaySeconds)} disabled={settings.saving}
           options={withCurrent(DelayChoices, values.nudgeDelaySeconds).map(seconds => ({ value: String(seconds), label: seconds === 0 ? "Don't wait" : `${seconds} seconds` }))}
           onValueChange={value => save({ nudgeDelaySeconds: Number(value) })} />
+        <SettingsSelect label="Most nudges in a row" value={String(values.maxConsecutiveNudges)} disabled={settings.saving}
+          options={withCurrent(NudgeLimitChoices, values.maxConsecutiveNudges).map(count => ({ value: String(count), label: `${count} nudge${count === 1 ? "" : "s"}` }))}
+          onValueChange={value => save({ maxConsecutiveNudges: Number(value) })} />
         <SettingsSwitch label="Resume automatically after /juke-pause" value={values.pauseAutoResume} disabled={settings.saving}
           hint="Any activity from you or the agent restarts the count. Otherwise a paused agent stays paused until /juke-resume." onValueChange={pauseAutoResume => save({ pauseAutoResume })} />
         {values.pauseAutoResume ? <SettingsSelect label="Resume after this much inactivity" value={String(values.pauseAutoResumeMinutes)} disabled={settings.saving}
           options={withCurrent(ResumeChoices, values.pauseAutoResumeMinutes).map(minutes => ({ value: String(minutes), label: `${minutes} minute${minutes === 1 ? "" : "s"}` }))}
           onValueChange={value => save({ pauseAutoResumeMinutes: Number(value) })} /> : null}
       </SettingsCard>
-      <Text style={muted}>A nudge shows a countdown in the chat with Cancel and Send now. Sending a message of your own before it runs out withdraws it. Type /juke-pause to stop Juke for one agent.</Text>
+      <Text style={muted}>A nudge shows a countdown in the chat with Cancel and Send now. Sending a message of your own before it runs out withdraws it. After this many nudges in a row with no message from you, Juke stops checking that agent until you write again. Type /juke-pause to stop Juke for one agent.</Text>
     </SettingsSection>
     <SettingsSection title="What Juke catches">
       <SettingsCard>

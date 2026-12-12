@@ -4,7 +4,7 @@
 
 # Paseo Juke
 
-![Paseo compatibility](https://img.shields.io/badge/Paseo-0.14%E2%80%930.16-22c55e?style=flat-square)
+![Paseo compatibility](https://img.shields.io/badge/Paseo-0.18.2-22c55e?style=flat-square)
 ![TypeScript](https://img.shields.io/badge/TypeScript-3178c6?style=flat-square&logo=typescript&logoColor=white)
 ![Platform](https://img.shields.io/badge/Platform-Daemon%20plugin-64748b?style=flat-square)
 
@@ -47,8 +47,8 @@ Each juke has a switch with the same title in settings. Logs show its short id (
 | 🎯 Ten jukes | Each common way an agent stops early, above |
 | 🚧 Clear boundaries | Real questions, genuine blockers and unauthorized actions are left alone |
 | ⚖️ Your choice of judge | Reuse the judged agent's model, or pick a provider, model and reasoning level |
-| 🔁 Loop protection | Stale verdicts are discarded, at most three nudges in a row without your input, non-strict Role Orchestrator runs are skipped |
-| 🧾 Ask ledger | Each agent's open requests survive compaction and are restated in every nudge |
+| 🔁 Loop protection | Stale verdicts are discarded, at most ten nudges in a row without your input (configurable), non-strict Role Orchestrator runs are skipped |
+| 🧾 Ask ledger | Requests and completion evidence survive judge rotation; nudges name only the work that can proceed now |
 | 💾 Cached judging | One judge session per agent receives only new turns, so the provider's prompt cache does the rest |
 | 🛡️ Strict profile | Adds a whole-ask completion check; otherwise identical. Used by Role Orchestrator roles that opt in |
 | 🎛️ Per-juke switches | Turn off any juke you don't want caught |
@@ -87,7 +87,7 @@ Under **Judge prompt**, edit the judge's instructions and choose **Save prompt**
 
 ## Compatibility
 
-Juke targets Paseo **0.14 through 0.16**. It is run on 0.14 and typechecked against both the pinned 0.14.0 SDK and 0.16.0. Earlier ports remain in Git history.
+Juke targets Paseo **0.18.2** and uses the 0.18.2 plugin SDK. Earlier ports remain in Git history.
 
 Juke does not own execution permissions. It evaluates the user's existing task scope and leaves tool authorization to the agent harness. Role Orchestrator-owned runs are excluded unless their role opts in to completion checking, which uses Juke's strict profile.
 

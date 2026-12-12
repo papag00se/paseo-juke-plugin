@@ -26,7 +26,7 @@ function setup(t, { enabled = true, judgeValues = {}, preparation, judgement, re
   // Revisions are content-addressed, not monotonic: false → true restores the
   // original revision. Subscribers must still invalidate the old assessment.
   // These assessment tests send at once; the countdown has its own tests below.
-  let state = { status: "ready", values: { enabled, judgeProvider: "", judgeModel: "", judgeThinkingOptionId: null, disabledJukes: [], nudgeDelaySeconds: 0, pauseAutoResume: true, pauseAutoResumeMinutes: 5, ...judgeValues }, revision: String(enabled) };
+  let state = { status: "ready", values: { enabled, judgeProvider: "", judgeModel: "", judgeThinkingOptionId: null, disabledJukes: [], nudgeDelaySeconds: 0, maxConsecutiveNudges: 10, pauseAutoResume: true, pauseAutoResumeMinutes: 5, ...judgeValues }, revision: String(enabled) };
   const listeners = new Set();
   t.mock.method(console, "log", () => {});
   const agent = { id: "original", workspaceId: "workspace", provider: "test", model: "test-model", labels: {} };
@@ -45,18 +45,18 @@ function setup(t, { enabled = true, judgeValues = {}, preparation, judgement, re
   };
   const stop = contribute({
     registerSettings: definition => { registered.push(definition); return { read: async () => state, subscribe: listener => { listeners.add(listener); return () => listeners.delete(listener); } }; },
-    on: (name, handler) => { hooks.set(name, handler); return () => hooks.delete(name); },
+    addHook: (name, handler) => { hooks.set(name, handler); return () => hooks.delete(name); },
     handle: (contract, handler) => { handlers.set(contract.name, handler); },
   });
   t.after(stop);
   return { created, sent, archived, registered, rows, stop,
     rpc: (name, input) => handlers.get(name)(input, { paseo }),
-    startTurn() { hooks.get("agent.turn_started")({ agent }, { paseo }); },
+    startTurn() { hooks.get("agent.turn.before")({ agent }, { paseo }); },
     setValues(values) { state = { ...state, values: { ...state.values, ...values }, revision: JSON.stringify(values) }; for (const listener of listeners) listener(state); },
     change(enabled) { state = { ...state, values: { ...state.values, enabled }, revision: String(enabled) }; for (const listener of listeners) listener(state); },
     changePrompt(judgePrompt) { state = { ...state, values: { ...state.values, judgePrompt }, revision: judgePrompt }; for (const listener of listeners) listener(state); },
     async fire() {
-      hooks.get("agent.turn_ended")({ agent, outcome: { kind: "completed" }, timeline: [{ type: "user_message", text: "Finish the work." }], turnId: "turn" }, { paseo });
+      hooks.get("agent.turn.after")({ agent, outcome: { kind: "completed" }, timeline: [{ type: "user_message", text: "Finish the work." }], turnId: "turn" }, { paseo });
       // Assessment reads the judge-session and profile files, so let real I/O settle.
       await new Promise(resolve => setTimeout(resolve, 40));
     },
@@ -66,7 +66,7 @@ function setup(t, { enabled = true, judgeValues = {}, preparation, judgement, re
 test("native settings preserve automatic assessment by default; enabled runs still reuse the original model", async t => {
   const h = setup(t); await h.fire();
   assert.equal(h.registered[0].scope, "host");
-  assert.deepEqual(h.registered[0].schema.parse({}), { enabled: true, judgePrompt: DefaultJudgePrompt, judgeProvider: "", judgeModel: "", judgeThinkingOptionId: null, disabledJukes: [], nudgeDelaySeconds: 15, pauseAutoResume: true, pauseAutoResumeMinutes: 5 });
+  assert.deepEqual(h.registered[0].schema.parse({}), { enabled: true, judgePrompt: DefaultJudgePrompt, judgeProvider: "", judgeModel: "", judgeThinkingOptionId: null, disabledJukes: [], nudgeDelaySeconds: 15, maxConsecutiveNudges: 10, pauseAutoResume: true, pauseAutoResumeMinutes: 5 });
   assert.deepEqual(h.registered[0].schema.parse({ enabled: false }).enabled, false);
   assert.equal(h.created.length, 1);
   assert.equal(h.created[0].config.provider, "test/test-model");
@@ -157,9 +157,25 @@ test("for every juke, turning it off alone blocks its continuation and keeps the
   }
 });
 
-test("a continuation for a juke that is still on is sent", async t => {
-  const h = setup(t, { judgeValues: { disabledJukes: ["announced-then-stopped"] }, result: continueAs("paused-on-its-own") }); await h.fire();
-  assert.equal(h.sent.length, 1);
+test("an enabled continuation sends only the next action, not the work ledger", async t => {
+  const result = continueAs("paused-on-its-own");
+  result.lastMessage = JSON.stringify({ ...JSON.parse(result.lastMessage), asks: [
+    { item: "Take a throughput measurement", status: "open" },
+    { item: "Demonstrate exact-repeat cache reuse", status: "done", evidence: "Two live hits" },
+    { item: "Do not reopen live sessions", status: "constraint" },
+  ] });
+  const h = setup(t, { judgeValues: { disabledJukes: ["announced-then-stopped"] }, result });
+  await h.fire();
+  assert.deepEqual(h.sent, [{ id: "original", message: "[Juke assessment] Finish the requested work." }]);
+});
+
+test("an unreadable verdict is reported after retry without assigning work", async t => {
+  t.mock.method(console, "error", () => {});
+  const h = setup(t, { result: { status: "idle", lastMessage: "not a verdict" } });
+  await h.fire();
+  assert.deepEqual(h.sent, []);
+  assert.deepEqual(h.archived, ["judge"]);
+  assert.equal(h.rows.find(row => row.kind === "verdict")?.data.reason, "Juke could not confirm a verdict and sent no follow-up.");
 });
 
 test("with every juke turned off, no judge runs", async t => {

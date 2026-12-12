@@ -2,7 +2,7 @@ import { useRpc, type PluginTimelineItemProps } from "@getpaseo/plugin/client";
 import { useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { Jukes } from "../shared/jukes";
-import { cancelNudge, sendNudgeNow, type NudgeRow, type PauseRow } from "../shared/nudge";
+import { cancelNudge, sendNudgeNow, type NudgeRow, type PauseRow, type VerdictRow } from "../shared/nudge";
 
 /** A pending row older than this outlived its daemon (for example across a restart). */
 const STALE_AFTER_MS = 60_000;
@@ -24,7 +24,7 @@ function useNow(active: boolean): number {
 const OUTCOME: Record<Exclude<NudgeRow["state"], "pending">, string> = {
   sent: "Juke nudged the agent",
   canceled: "Juke nudge canceled",
-  superseded: "Juke nudge withdrawn: the agent started another turn",
+  superseded: "Juke nudge withdrawn: the assessment is out of date",
   paused: "Juke nudge withdrawn: Juke is paused for this agent",
 };
 
@@ -65,4 +65,8 @@ export function PauseItem({ item, theme }: PluginTimelineItemProps<PauseRow>) {
       ? "Juke paused for this agent until you run /juke-resume."
       : `Juke paused for this agent. It resumes ${autoResumeMinutes} minute${autoResumeMinutes === 1 ? "" : "s"} with no activity from you or the agent, or when you run /juke-resume.`;
   return <Text selectable style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>{text}</Text>;
+}
+
+export function VerdictItem({ item, theme }: PluginTimelineItemProps<VerdictRow>) {
+  return <Text numberOfLines={1} selectable style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>Juke: not nudging. {item.data.reason}</Text>;
 }
