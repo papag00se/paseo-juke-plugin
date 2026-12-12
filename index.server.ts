@@ -22,6 +22,8 @@ import {
   judgeLabels,
   nextJudgeMessage,
   parseVerdict,
+  coverageError,
+  nudgeText,
   permitsJudgeSelection,
   UnfinishedAsk,
   VerdictRetryPrompt,
@@ -259,16 +261,18 @@ export function originalAutomaticContribution(
               return null;
             }
             let verdict: Verdict | null = parseVerdict(result.lastMessage);
-            if (!verdict) {
-              // One corrective round-trip. A judge that answers in prose is recoverable; a judge
-              // that cannot answer in JSON twice is a real defect and must be visible, not silent.
-              console.error("[juke] verdict unparseable, retrying", { agentId, raw: result.lastMessage.slice(0, 400) });
-              const retry = await judge.run(VerdictRetryPrompt);
-              sent += VerdictRetryPrompt.length;
+            const problem = (v: Verdict | null) => v ? coverageError(v, mergeLedger(session.ledger, v.asks), session.ledger) : "Invalid verdict shape.";
+            const defect = problem(verdict);
+            if (defect) {
+              console.error("[juke] incomplete verdict, retrying", { agentId });
+              const correction = `${VerdictRetryPrompt}\n${defect}`;
+              const retry = await judge.run(correction);
+              sent += correction.length;
               verdict = retry.status === "idle" && retry.lastMessage ? parseVerdict(retry.lastMessage) : null;
-              if (!verdict) console.error("[juke] verdict unparseable after retry", { agentId, raw: (retry.lastMessage ?? retry.error ?? "").slice(0, 400) });
+              if (problem(verdict)) verdict = null;
             }
-            const ledger = mergeLedger(session.ledger, verdict?.asks);
+            if (!verdict) return { verdict: null, ledger: session.ledger, judgeId: judgeId! };
+            const ledger = mergeLedger(session.ledger, verdict.asks);
             // Recorded in memory at once (the next queued assessment reads it); saved to disk in the background.
             void sessions.put(agentId, { ...session, judgeId, key, judgedItems: timeline.length, sentChars: session.sentChars + sent, ledger });
             return { verdict, ledger, judgeId: judgeId! };
@@ -297,7 +301,7 @@ export function originalAutomaticContribution(
           rationale: verdict.rationale,
           openAsks: ledger.filter(ask => ask.status === "open").length,
         });
-        if (verdict.decision !== "continue" || !verdict.followUp) { await explain(oneLine(verdict.rationale)); return; }
+        if (verdict.decision !== "continue") { await explain(oneLine(verdict.rationale)); return; }
         if (!(await current())) return;
         // The judge is told which jukes are off; this enforces the user's choice if it strays.
         const allowed = strict ? [...preferences.jukes, UnfinishedAsk] : delegation ? ["abandoned-after-delegation"] : preferences.jukes;
@@ -306,11 +310,13 @@ export function originalAutomaticContribution(
           await explain(`${Jukes.find(juke => juke.id === verdict.pattern)?.title ?? verdict.pattern} is turned off in settings.`);
           return;
         }
-        if (repeatsFollowUp(previousActions, verdict.followUp)) {
+        const followUp = nudgeText(verdict);
+        if (repeatsFollowUp(previousActions, followUp)) {
           console.log("[juke] continuation skipped: same action already sent since last user message", { agentId, pattern: verdict.pattern });
+          await explain("Work remains open; this same checklist was already sent after your last message.");
           return;
         }
-        await deliverNudge(paseo, agentId, verdict.pattern, verdict.followUp, preferences.nudgeDelaySeconds * 1000, preferences, current);
+        await deliverNudge(paseo, agentId, verdict.pattern, followUp, preferences.nudgeDelaySeconds * 1000, preferences, current);
       } catch (error) {
         console.error("[juke] inference judge failed", { agentId, error });
       }

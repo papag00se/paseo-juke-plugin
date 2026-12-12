@@ -14,14 +14,14 @@ describe("parseVerdict", () => {
   });
 
   it("accepts a fenced verdict", () => {
-    const text = '```json\n{"decision":"continue","pattern":"handed-work-back","rationale":"r","followUp":"do it"}\n```';
-    expect(parseVerdict(text)?.followUp).toBe("do it");
+    const text = '```json\n{"decision":"continue","pattern":"handed-work-back","rationale":"r","actions":[{"item":"a","step":"b","verify":"c"}]}\n```';
+    expect(parseVerdict(text)?.actions?.[0].verify).toBe("c");
   });
 
   // Judges routinely narrate around the verdict; discarding those replies silently dropped
   // roughly half of all verdicts before the balanced-brace scan existed.
   it("recovers a verdict wrapped in prose", () => {
-    const text = 'Here is my verdict:\n{"decision":"continue","pattern":"handed-work-back","rationale":"r","followUp":"f"}\nHope that helps.';
+    const text = 'Here is my verdict:\n{"decision":"continue","pattern":"handed-work-back","rationale":"r","actions":[{"item":"a","step":"b","verify":"c"}]}\nHope that helps.';
     expect(parseVerdict(text)?.decision).toBe("continue");
   });
 
@@ -44,7 +44,7 @@ describe("parseVerdict", () => {
 
   it("keeps the judge's pattern classification", () => {
     for (const pattern of JukeIds) {
-      const text = `{"decision":"continue","pattern":"${pattern}","rationale":"r","followUp":"f"}`;
+      const text = `{"decision":"continue","pattern":"${pattern}","rationale":"r","actions":[{"item":"a","step":"b","verify":"c"}]}`;
       expect(parseVerdict(text)?.pattern).toBe(pattern);
     }
   });
@@ -113,7 +113,7 @@ describe("work ledger", () => {
     ];
     const action = "Compare only matched geometry archives; do not launch Daz.";
     const verdict = parseVerdict(JSON.stringify({
-      decision: "continue", pattern: "unfinished-ask", rationale: "The archive comparison is still open.", followUp: action,
+      decision: "continue", pattern: "unfinished-ask", rationale: "The archive comparison is still open.", actions: [{ item: "Prove two-jobs-per-card throughput", step: action, verify: "Check whether recorded job times overlap on one card." }],
       asks: [
         { item: "Demonstrate live exact-repeat cache hits", status: "done", evidence: "Live repeats hit in 2 s and 3 s", replaces: [1] },
         { item: "Keep SH1090 refused", status: "constraint" },
