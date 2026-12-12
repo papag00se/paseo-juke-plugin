@@ -48,7 +48,7 @@ Each juke has a switch with the same title in settings. Logs show its short id (
 | 🚧 Clear boundaries | Real questions, genuine blockers and unauthorized actions are left alone |
 | ⚖️ Your choice of judge | Reuse the judged agent's model, or pick a provider, model and reasoning level |
 | 🔁 Loop protection | Stale verdicts are discarded, at most ten nudges in a row without your input (configurable), non-strict Role Orchestrator runs are skipped |
-| 🧾 Ask ledger | Each agent's open requests survive compaction and are restated in every nudge |
+| 🧾 Ask ledger | Requests and completion evidence survive judge rotation; nudges name only the work that can proceed now |
 | 💾 Cached judging | One judge session per agent receives only new turns, so the provider's prompt cache does the rest |
 | 🛡️ Strict profile | Adds a whole-ask completion check; otherwise identical. Used by Role Orchestrator roles that opt in |
 | 🎛️ Per-juke switches | Turn off any juke you don't want caught |
