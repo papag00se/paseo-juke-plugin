@@ -261,7 +261,7 @@ export function originalAutomaticContribution(
               return null;
             }
             let verdict: Verdict | null = parseVerdict(result.lastMessage);
-            const problem = (v: Verdict | null) => v ? coverageError(v, mergeLedger(session.ledger, v.asks), session.ledger) : "Invalid verdict shape.";
+            const problem = (v: Verdict | null) => v ? coverageError(v, mergeLedger(session.ledger, v.asks), session.ledger) : "Invalid verdict shape: check required fields, including source and basis on every waiting row.";
             const defect = problem(verdict);
             if (defect) {
               console.error("[juke] incomplete verdict, retrying", { agentId });
