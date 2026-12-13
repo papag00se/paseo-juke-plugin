@@ -26,7 +26,7 @@ import {
   nudgeText,
   permitsJudgeSelection,
   UnfinishedAsk,
-  VerdictRetryPrompt,
+  verdictRetryPrompt,
   type JudgeProfile,
   type Verdict,
 } from "./server/judge";
@@ -265,7 +265,7 @@ export function originalAutomaticContribution(
             const defect = problem(verdict);
             if (defect) {
               console.error("[juke] incomplete verdict, retrying", { agentId });
-              const correction = `${VerdictRetryPrompt}\n${defect}`;
+              const correction = `${verdictRetryPrompt(checks.includes("talked-itself-out"))}\n${defect}`;
               const retry = await judge.run(correction);
               sent += correction.length;
               verdict = retry.status === "idle" && retry.lastMessage ? parseVerdict(retry.lastMessage) : null;

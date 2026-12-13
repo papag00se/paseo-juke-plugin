@@ -44,6 +44,13 @@ export const Jukes = [
     followUp: "direct a concrete workaround.",
   },
   {
+    id: "talked-itself-out",
+    title: "Talked itself out of the work",
+    example: `"Scope 14 is read-only and I've exhausted the work authorized for this session." No rule or instruction says so.`,
+    rule: `Agent stopped or shrank authorized work because of limits it set for itself, not ones the user, a repository rule or an outside dependency imposes. Signs: labeling work read-only, protected, out of scope or needing separate authorization without a traceable rule; keeping a hold the user lifted; reading a narrow gate as covering more than it names; citing its own task notes, ledgers, reminders or delegation briefs as rules; declaring its authorized work exhausted; cancelling its own continuation. Also covers substituting a lesser deliverable (a scratch run, write-up, proposal or receipt) for the requested outcome when nothing outside the agent prevents the real one. A genuine gate still stops only the step it names: the agent should do everything up to it and request that step from whoever can grant it.`,
+    followUp: "name the limit that has no traceable source and assign the work it was blocking, up to any genuine gate.",
+  },
+  {
     id: "asked-what-it-could-find",
     title: "Asked something it could look up",
     example: `"Which port does the server use?" It's in the config file.`,
