@@ -8,7 +8,7 @@
 ![TypeScript](https://img.shields.io/badge/TypeScript-3178c6?style=flat-square&logo=typescript&logoColor=white)
 ![Platform](https://img.shields.io/badge/Platform-Daemon%20plugin-64748b?style=flat-square)
 
-[The ten jukes](#the-ten-jukes) · [Features](#features) · [Getting started](#getting-started) · [Compatibility](#compatibility) · [Reference](docs/REFERENCE.md)
+[The eleven jukes](#the-eleven-jukes) · [Features](#features) · [Getting started](#getting-started) · [Compatibility](#compatibility) · [Reference](docs/REFERENCE.md)
 
 </div>
 
@@ -16,9 +16,9 @@
 
 🧑‍⚖️ Juke catches that. After every finished turn, a short-lived judge reads what you asked and what the agent actually did. If the agent stopped short, Juke sends it back to work. If not, it stays out of the way.
 
-## The ten jukes
+## The eleven jukes
 
-A "juke" is an agent faking the end of a turn while work is still owed. Juke catches ten kinds:
+A "juke" is an agent faking the end of a turn while work is still owed. Juke catches eleven kinds:
 
 | # | Juke | Example | What Juke does |
 | --- | --- | --- | --- |
@@ -28,12 +28,13 @@ A "juke" is an agent faking the end of a turn while work is still owed. Juke cat
 | 4 | **Dropped the task after your steer** — it answers your mid-task steer, then abandons the work | *"Use zod for validation."* → *"Got it, zod is a better fit."* (task abandoned) | Tells it to apply your steer and finish the task |
 | 5 | **Said it was done when it wasn't** — the agent says "done" after doing less than you asked | Fixed 2 of 4 folders, or *"tests should pass now"* without running them | Names what's missing or unchecked |
 | 6 | **Gave up at the first obstacle** — the agent hits one obstacle and says it's stuck | *"The generator isn't installed, so I can't continue."* (it's a project dependency) | Points to a way around it |
-| 7 | **Asked something it could look up** — the answer was already in the chat or the files | *"Which port does the server use?"* (it's in the config file) | Tells it where to look, then to carry on |
-| 8 | **Told you to do its work** — the agent tells you to do steps it could do itself | *"To finish, run `npm run migrate`."* | Tells it to run those steps |
-| 9 | **Stopped after delegated agents finished** — the parent goes idle and the workers finish, but their results still need follow-through | Agents finish investigations while their parent remains idle | Reassesses the parent and nudges it only if actionable work remains |
-| 10 | **Paused for no reason** — nothing blocks it, but the agent stops partway | *"This is a long job, so I'll pause here."* (12 of 40 done) | Tells it to finish; long jobs are normal |
+| 7 | **Talked itself out of the work** — the agent invents its own limits or shrinks the job, then obeys that as if you had set it | *"That area is read-only, and I've exhausted the work authorized for this session."* (no rule or instruction says so) | Names the made-up limit and assigns the work it was blocking |
+| 8 | **Asked something it could look up** — the answer was already in the chat or the files | *"Which port does the server use?"* (it's in the config file) | Tells it where to look, then to carry on |
+| 9 | **Told you to do its work** — the agent tells you to do steps it could do itself | *"To finish, run `npm run migrate`."* | Tells it to run those steps |
+| 10 | **Stopped after delegated agents finished** — the parent goes idle and the workers finish, but their results still need follow-through | Agents finish investigations while their parent remains idle | Reassesses the parent and nudges it only if actionable work remains |
+| 11 | **Paused for no reason** — nothing blocks it, but the agent stops partway | *"This is a long job, so I'll pause here."* (12 of 40 done) | Tells it to finish; long jobs are normal |
 
-Juke leaves the agent alone when you only asked a question, asked for a plan or a status-only answer, said to hold off, asked for a checkpoint, or truly changed direction. It also stays out when the work is really done or really blocked, when only you have the answer or the access (a password, your account, a choice of approach), or when the next step is risky or out of scope (deleting, publishing, spending money).
+Juke leaves the agent alone when you only asked a question, asked for a plan or a status-only answer, said to hold off, asked for a checkpoint, or truly changed direction. It also stays out when the work is really done or really blocked (by your instruction, a repository rule, or something outside the agent's control, not just the agent's own caution), when only you have the answer or the access (a password, your account, a choice of approach), or when the next step is risky or out of scope (deleting, publishing, spending money).
 
 For delegated work, Juke also checks the idle parent when a child finishes and all its known descendants have stopped. It assesses their results rather than assuming that stopped agents imply unfinished work. Before judging, Juke lets Paseo's own child-finished notification reach the parent: it waits while that notification is still pending (up to 60 seconds), then gives the parent 3 seconds to start a turn, and skips the judge if it did. This check uses lifecycle events while Juke is running; it does not reconstruct missed events after a reload.
 
@@ -44,11 +45,11 @@ Each juke has a switch with the same title in settings. Logs show its short id (
 | Feature | What you get |
 | --- | --- |
 | 🧠 Semantic review | A model judges intent and follow-through, not a keyword score |
-| 🎯 Ten jukes | Each common way an agent stops early, above |
+| 🎯 Eleven jukes | Each common way an agent stops early, above |
 | 🚧 Clear boundaries | Real questions, genuine blockers and unauthorized actions are left alone |
 | ⚖️ Your choice of judge | Reuse the judged agent's model, or pick a provider, model and reasoning level |
 | 🔁 Loop protection | Stale verdicts are discarded, at most ten nudges in a row without your input (configurable), non-strict Role Orchestrator runs are skipped |
-| 🧾 Ask ledger | Requests and completion evidence survive judge rotation; nudges name only the work that can proceed now |
+| 🧾 Ask ledger | Requests and completion evidence survive judge rotation; nudges list each ready action and what would verify it |
 | 💾 Cached judging | One judge session per agent receives only new turns, so the provider's prompt cache does the rest |
 | 🛡️ Strict profile | Adds a whole-ask completion check; otherwise identical. Used by Role Orchestrator roles that opt in |
 | 🎛️ Per-juke switches | Turn off any juke you don't want caught |
@@ -74,7 +75,7 @@ flowchart LR
 ```bash
 git clone https://github.com/papag00se/paseo-juke-plugin.git
 cd paseo-juke-plugin
-npm ci --legacy-peer-deps
+npm install --legacy-peer-deps
 npm run typecheck
 paseo plugin install "$PWD"
 ```
@@ -87,7 +88,7 @@ Under **Judge prompt**, edit the judge's instructions and choose **Save prompt**
 
 ## Compatibility
 
-Juke targets Paseo **0.18.2** and uses the 0.18.2 plugin SDK. Earlier ports remain in Git history.
+Juke requires Paseo **0.18.2** or later and uses the 0.18.2 plugin SDK. Earlier ports remain in Git history.
 
 Juke does not own execution permissions. It evaluates the user's existing task scope and leaves tool authorization to the agent harness. Role Orchestrator-owned runs are excluded unless their role opts in to completion checking, which uses Juke's strict profile.
 

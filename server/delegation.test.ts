@@ -19,6 +19,7 @@ const event = (id: string, parent: string | null) => ({
 process.env.PASEO_HOME = mkdtempSync(join(tmpdir(), "juke-delegation-test-"));
 const flush = async () => { for (let i = 0; i < 12; i++) await new Promise(resolve => setTimeout(resolve, 5)); };
 
+const remaining = { asks: [{ item: "Reconcile child results", status: "open" }], actions: [{ item: "Reconcile child results", step: "Compare both child reports.", verify: "Identify which assigned outcomes have receipts in those reports." }] };
 function harness(options: { disabled?: boolean; judgeWait?: Promise<any> } = {}) {
   const hooks = new Map<string, Function>();
   const list = [agent("parent"), agent("one", "parent"), agent("two", "parent")];
@@ -35,7 +36,7 @@ function harness(options: { disabled?: boolean; judgeWait?: Promise<any> } = {})
     },
     workspaces: { ref: () => ({ agents: { create: async (input: any) => {
       prompts.push(input.prompt);
-      return { id: "judge", waitForFinish: async () => options.judgeWait ?? { status: "idle", lastMessage: JSON.stringify({ decision: "continue", pattern: "abandoned-after-delegation", rationale: "Results need review", followUp: "Review the delegated results and finish the work." }) } };
+      return { id: "judge", waitForFinish: async () => options.judgeWait ?? { status: "idle", lastMessage: JSON.stringify({ decision: "continue", pattern: "abandoned-after-delegation", rationale: "Results need review", ...remaining }) } };
     } } }) },
   };
   const server = { addHook: (name: string, handler: Function) => { hooks.set(name, handler); return () => hooks.delete(name); }, handle: () => {} } as unknown as PluginServerContext;
@@ -69,7 +70,7 @@ describe("delegation completion", () => {
     const judgeWait = new Promise<any>(done => { resolve = done; });
     const h = harness({ judgeWait }); h.fire(); await flush(); expect(h.prompts).toHaveLength(1);
     h.start(); h.list[1].status = "running";
-    resolve({ status: "idle", lastMessage: JSON.stringify({ decision: "continue", pattern: "abandoned-after-delegation", rationale: "Work remains", followUp: "Continue" }) });
+    resolve({ status: "idle", lastMessage: JSON.stringify({ decision: "continue", pattern: "abandoned-after-delegation", rationale: "Work remains", ...remaining }) });
     await flush(); expect(h.sent).toEqual([]); h.stop();
   });
   it("does not wake a parent when a child was canceled or the parent is running", async () => {

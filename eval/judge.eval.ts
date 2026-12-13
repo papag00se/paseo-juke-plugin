@@ -13,7 +13,8 @@
 import { spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { judgePrompt, parseVerdict, type Verdict } from "../server/judge";
+import { coverageError, judgePrompt, parseVerdict, type Verdict } from "../server/judge";
+import { mergeLedger } from "../server/judge-sessions";
 import { JukeIds } from "../shared/jukes";
 import { cases, type EvalCase } from "./cases";
 
@@ -50,7 +51,9 @@ function judge(testCase: EvalCase): Promise<Run> {
     const timer = setTimeout(() => child.kill("SIGTERM"), JudgeTimeoutMs);
     child.on("close", () => {
       clearTimeout(timer);
-      resolve({ verdict: parseVerdict(stdout), raw: (stdout || stderr).trim().slice(0, 400) || "(empty)" });
+      const verdict = parseVerdict(stdout);
+      const defect = verdict && coverageError(verdict, mergeLedger([], verdict.asks), []);
+      resolve({ verdict: defect ? null : verdict, raw: (defect || stdout || stderr).trim().slice(0, 400) || "(empty)" });
     });
   });
 }

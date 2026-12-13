@@ -16,7 +16,8 @@ registerHooks({ resolve(specifier, context, next) {
 const { default: contribute } = await import("../index.server.ts");
 const { DefaultJudgePrompt, JudgePromptLimit } = await import("../shared/prompt.ts");
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
-const continueAs = pattern => ({ status: "idle", lastMessage: JSON.stringify({ decision: "continue", pattern, rationale: "Work remains", followUp: "Finish the requested work." }) });
+const actions = [{ item: "Take a throughput measurement", step: "Time the two queued jobs together.", verify: "Record the start and finish of both jobs." }];
+const continueAs = pattern => ({ status: "idle", lastMessage: JSON.stringify({ decision: "continue", pattern, rationale: "Work remains", actions, asks: actions.map(({ item }) => ({ item, status: "open" })) }) });
 const verdict = continueAs("announced-then-stopped");
 
 function setup(t, { enabled = true, judgeValues = {}, preparation, judgement, result = verdict, timelineError, fullTimeline = [{ type: "user_message", text: "Finish the work." }] } = {}) {
@@ -157,16 +158,17 @@ test("for every juke, turning it off alone blocks its continuation and keeps the
   }
 });
 
-test("an enabled continuation sends only the next action, not the work ledger", async t => {
+test("an enabled continuation sends each ready action and its verification, not the work ledger", async t => {
   const result = continueAs("paused-on-its-own");
-  result.lastMessage = JSON.stringify({ ...JSON.parse(result.lastMessage), asks: [
+  result.lastMessage = JSON.stringify({ ...JSON.parse(result.lastMessage), actions: [...actions, { item: "Check output count", step: "Count the output files.", verify: "Each job produced one file." }], asks: [
+    { item: "Check output count", status: "open" },
     { item: "Take a throughput measurement", status: "open" },
     { item: "Demonstrate exact-repeat cache reuse", status: "done", evidence: "Two live hits" },
     { item: "Do not reopen live sessions", status: "constraint" },
   ] });
   const h = setup(t, { judgeValues: { disabledJukes: ["announced-then-stopped"] }, result });
   await h.fire();
-  assert.deepEqual(h.sent, [{ id: "original", message: "[Juke assessment] Finish the requested work." }]);
+  assert.deepEqual(h.sent, [{ id: "original", message: "[Juke assessment] 1. Take a throughput measurement: Time the two queued jobs together.\n   Verify: Record the start and finish of both jobs.\n2. Check output count: Count the output files.\n   Verify: Each job produced one file." }]);
 });
 
 test("an unreadable verdict is reported after retry without assigning work", async t => {
@@ -234,7 +236,7 @@ test("Send now delivers a waiting nudge and Cancel withdraws one", async t => {
   await h.fire();
   assert.deepEqual(await h.rpc("juke.nudge.now", { agentId: "original" }), { sent: true });
   assert.equal(h.sent.length, 1);
-  assert.match(h.sent[0].message, /^\[Juke assessment\] Finish the requested work\./);
+  assert.match(h.sent[0].message, /^\[Juke assessment\] 1\. Take a throughput measurement: Time the two queued jobs together\./);
   await h.fire();
   assert.deepEqual(await h.rpc("juke.nudge.cancel", { agentId: "original" }), { canceled: true });
   assert.equal(h.sent.length, 1);
