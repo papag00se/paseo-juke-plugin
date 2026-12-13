@@ -75,7 +75,7 @@ flowchart LR
 ```bash
 git clone https://github.com/papag00se/paseo-juke-plugin.git
 cd paseo-juke-plugin
-npm ci --legacy-peer-deps
+npm install --legacy-peer-deps
 npm run typecheck
 paseo plugin install "$PWD"
 ```
@@ -88,7 +88,7 @@ Under **Judge prompt**, edit the judge's instructions and choose **Save prompt**
 
 ## Compatibility
 
-Juke targets Paseo **0.18.2** and uses the 0.18.2 plugin SDK. Earlier ports remain in Git history.
+Juke requires Paseo **0.18.2** or later and uses the 0.18.2 plugin SDK. Earlier ports remain in Git history.
 
 Juke does not own execution permissions. It evaluates the user's existing task scope and leaves tool authorization to the agent harness. Role Orchestrator-owned runs are excluded unless their role opts in to completion checking, which uses Juke's strict profile.
 
