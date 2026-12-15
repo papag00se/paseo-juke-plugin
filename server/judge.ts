@@ -112,7 +112,7 @@ export function coverageError(verdict: Verdict, ledger: readonly Ask[], previous
  */
 export function nudgeText(verdict: Extract<Verdict, { decision: "continue" }>, ledger: readonly Ask[] = [], focus?: string | null): string {
   const open = ledger.filter(a => a.status === "open");
-  const next = open.filter(a => a.priority === "next").map(a => a.item);
+  const next = open.filter(a => a.priority === "next").map(a => a.item.replace(/[.\s]+$/, ""));
   const later = open.filter(a => a.priority === "later").length;
   const actions = verdict.actions.map(({ item, step, verify }, i) => `${i + 1}. ${item}: ${step}\n   Verify: ${verify}`).join("\n");
   const parked = [
