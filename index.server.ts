@@ -218,7 +218,7 @@ export function originalAutomaticContribution(
           let sent = 0;
           let result: Awaited<ReturnType<ReturnType<typeof paseo.agents.ref>["run"]>> | null = null;
           if (session.judgeId && session.key === key && session.judgedItems <= timeline.length && session.sentChars < RotateAfterChars) {
-            const message = nextJudgeMessage(timeline.slice(session.judgedItems), session.ledger, delegation?.evidence, liveContext, parentId);
+            const message = nextJudgeMessage(timeline.slice(session.judgedItems), session.ledger, delegation?.evidence, liveContext, parentId, session.focus);
             ownJudgeIds.add(session.judgeId);
             try {
               // Prompting the archived judge unarchives it; its saved conversation is the cached prefix.
@@ -234,7 +234,7 @@ export function originalAutomaticContribution(
             // from the ask ledger and the recent conversation; only an agent's first judge reads it all.
             const seeded = session.judgedItems > 0 && session.ledger.length > 0;
             const recentStart = seeded && session.judgedItems <= timeline.length ? Math.max(0, Math.min(session.judgedItems, timeline.length - RecentItemsOnRestart)) : 0;
-            const message = initialJudgeMessage(instructions, timeline, session.ledger, delegation?.evidence, liveContext, recentStart, parentId);
+            const message = initialJudgeMessage(instructions, timeline, session.ledger, delegation?.evidence, liveContext, recentStart, parentId, session.focus);
             const reserved = randomUUID();
             ownJudgeIds.add(reserved);
             const judge = await paseo.workspaces.ref(event.agent.workspaceId!).agents.create({
@@ -271,18 +271,19 @@ export function originalAutomaticContribution(
               verdict = retry.status === "idle" && retry.lastMessage ? parseVerdict(retry.lastMessage) : null;
               if (problem(verdict)) verdict = null;
             }
-            if (!verdict) return { verdict: null, ledger: session.ledger, judgeId: judgeId! };
+            if (!verdict) return { verdict: null, ledger: session.ledger, focus: session.focus, judgeId: judgeId! };
             const ledger = mergeLedger(session.ledger, verdict.asks);
             // Recorded in memory at once (the next queued assessment reads it); saved to disk in the background.
-            void sessions.put(agentId, { ...session, judgeId, key, judgedItems: timeline.length, sentChars: session.sentChars + sent, ledger });
-            return { verdict, ledger, judgeId: judgeId! };
+            const focus = verdict.focus ?? session.focus ?? null;
+            void sessions.put(agentId, { ...session, judgeId, key, judgedItems: timeline.length, sentChars: session.sentChars + sent, ledger, focus });
+            return { verdict, ledger, focus, judgeId: judgeId! };
           } finally {
             // Archive between turns; the next prompt unarchives it with its saved conversation.
             await judge.archive().catch(() => undefined);
           }
         });
         if (!outcome) return;
-        const { verdict, ledger, judgeId } = outcome;
+        const { verdict, ledger, focus, judgeId } = outcome;
         const explain = async (why: string) => {
           if (!(await current())) { console.log("[juke] reason line skipped: assessment superseded", { agentId }); return; }
           await appendRow(paseo, agentId, { id: newRowId("verdict", agentId), kind: "verdict", data: { reason: why } });
@@ -300,6 +301,8 @@ export function originalAutomaticContribution(
           pattern: verdict.pattern,
           rationale: verdict.rationale,
           openAsks: ledger.filter(ask => ask.status === "open").length,
+          nowAsks: ledger.filter(ask => ask.status === "open" && (ask.priority ?? "now") === "now").length,
+          focus,
         });
         if (verdict.decision !== "continue") { await explain(oneLine(verdict.rationale)); return; }
         if (!(await current())) return;
@@ -310,7 +313,7 @@ export function originalAutomaticContribution(
           await explain(`${Jukes.find(juke => juke.id === verdict.pattern)?.title ?? verdict.pattern} is turned off in settings.`);
           return;
         }
-        const followUp = nudgeText(verdict);
+        const followUp = nudgeText(verdict, ledger, focus);
         if (repeatsFollowUp(previousActions, followUp)) {
           console.log("[juke] continuation skipped: same action already sent since last user message", { agentId, pattern: verdict.pattern });
           await explain("Work remains open; this same checklist was already sent after your last message.");

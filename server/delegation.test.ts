@@ -19,7 +19,7 @@ const event = (id: string, parent: string | null) => ({
 process.env.PASEO_HOME = mkdtempSync(join(tmpdir(), "juke-delegation-test-"));
 const flush = async () => { for (let i = 0; i < 12; i++) await new Promise(resolve => setTimeout(resolve, 5)); };
 
-const remaining = { asks: [{ item: "Reconcile child results", status: "open" }], actions: [{ item: "Reconcile child results", step: "Compare both child reports.", verify: "Identify which assigned outcomes have receipts in those reports." }] };
+const remaining = { asks: [{ item: "Reconcile child results", status: "open", priority: "now" }], actions: [{ item: "Reconcile child results", step: "Compare both child reports.", verify: "Identify which assigned outcomes have receipts in those reports." }] };
 function harness(options: { disabled?: boolean; judgeWait?: Promise<any> } = {}) {
   const hooks = new Map<string, Function>();
   const list = [agent("parent"), agent("one", "parent"), agent("two", "parent")];

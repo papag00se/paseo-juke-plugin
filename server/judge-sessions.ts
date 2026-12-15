@@ -21,6 +21,8 @@ export interface JudgeSession {
   /** Characters sent into the current judge session, to rotate it before it grows unwieldy. */
   sentChars: number;
   ledger: Ask[];
+  /** The user's current primary objective as last synthesized by the judge. */
+  focus?: string | null;
 }
 
 /** Rotate before a judge session approaches small context windows (roughly 100k tokens). */
@@ -42,7 +44,7 @@ export class JudgeSessions {
       try {
         const raw = JSON.parse(await readFile(this.path, "utf8")) as Record<string, JudgeSession>;
         for (const [agentId, session] of Object.entries(raw ?? {})) {
-          if (session && typeof session === "object") this.sessions.set(agentId, { judgeId: session.judgeId ?? null, key: session.key ?? null, judgedItems: session.judgedItems ?? 0, sentChars: session.sentChars ?? 0, ledger: Array.isArray(session.ledger) ? session.ledger : [] });
+          if (session && typeof session === "object") this.sessions.set(agentId, { judgeId: session.judgeId ?? null, key: session.key ?? null, judgedItems: session.judgedItems ?? 0, sentChars: session.sentChars ?? 0, ledger: Array.isArray(session.ledger) ? session.ledger : [], focus: typeof session.focus === "string" ? session.focus : null });
         }
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") console.error("[juke] judge sessions unreadable; starting fresh", error);
@@ -56,7 +58,7 @@ export class JudgeSessions {
   }
 
   get(agentId: string): JudgeSession {
-    return this.sessions.get(agentId) ?? { judgeId: null, key: null, judgedItems: 0, sentChars: 0, ledger: [] };
+    return this.sessions.get(agentId) ?? { judgeId: null, key: null, judgedItems: 0, sentChars: 0, ledger: [], focus: null };
   }
 
   async put(agentId: string, session: JudgeSession): Promise<void> {
