@@ -14,7 +14,6 @@ import { cancelNudge, pauseAgent, resumeAgent, sendNudgeNow, type NudgeRow, type
 import { NudgeQueue, PauseBook } from "./server/nudges";
 import {
   recentFollowUps,
-  repeatsFollowUp,
   initialJudgeMessage,
   JukeFollowUpPrefix,
   judgeInstructions,
@@ -22,7 +21,9 @@ import {
   judgeLabels,
   nextJudgeMessage,
   parseVerdict,
-  coverageError,
+  parseSwitchReview,
+  switchReviewPrompt,
+  SwitchReviewRetry,
   nudgeText,
   permitsJudgeSelection,
   UnfinishedAsk,
@@ -185,7 +186,7 @@ export function originalAutomaticContribution(
         // complete canonical history so earlier user direction is never silently dropped.
         const timeline = delegation ? delegation.timeline : await parentTimeline(paseo, agentId);
         if (!(await current())) return;
-        // Keep the user-configured total budget, separately from the no-repeat rule for one action.
+        // A hard user-configured runaway ceiling, independent of semantic progress judgment.
         const previousActions = recentFollowUps(timeline);
         if (previousActions.length >= preferences.maxConsecutiveNudges) {
           console.log("[juke] assessment skipped: follow-up limit reached", { agentId, limit: preferences.maxConsecutiveNudges });
@@ -261,17 +262,46 @@ export function originalAutomaticContribution(
               return null;
             }
             let verdict: Verdict | null = parseVerdict(result.lastMessage);
-            const problem = (v: Verdict | null) => v ? coverageError(v, mergeLedger(session.ledger, v.asks), session.ledger) : "Invalid verdict shape: check required fields, including source and basis on every waiting row.";
-            const defect = problem(verdict);
+            const defect = verdict ? null : "Invalid verdict shape.";
             if (defect) {
               console.error("[juke] incomplete verdict, retrying", { agentId });
-              const correction = `${verdictRetryPrompt(checks.includes("talked-itself-out"))}\n${defect}`;
+              const correction = `${verdictRetryPrompt()}\n${defect}`;
               const retry = await judge.run(correction);
               sent += correction.length;
               verdict = retry.status === "idle" && retry.lastMessage ? parseVerdict(retry.lastMessage) : null;
-              if (problem(verdict)) verdict = null;
             }
-            if (!verdict) return { verdict: null, ledger: session.ledger, focus: session.focus, judgeId: judgeId! };
+            if (!verdict) {
+              // The judge received this conversation even though its verdict was invalid. Preserve
+              // its position and accounting without accepting any unconfirmed ledger changes.
+              void sessions.put(agentId, { ...session, judgeId, key, judgedItems: timeline.length, sentChars: session.sentChars + sent });
+              return { verdict: null, ledger: session.ledger, focus: session.focus, judgeId: judgeId! };
+            }
+            const disabled = JukeIds.filter(id => !preferences.jukes.includes(id));
+            if (verdict.decision === "continue" && disabled.length && !disabled.includes(verdict.pattern as JukeId)) {
+              const prompt = switchReviewPrompt(disabled, verdict);
+              sent += prompt.length;
+              let review: ReturnType<typeof parseSwitchReview> = null;
+              try {
+                const reply = await judge.run(prompt);
+                if (reply.status === "idle" && reply.lastMessage) {
+                  review = parseSwitchReview(reply.lastMessage, verdict.actions.length);
+                  if (!review) {
+                    sent += SwitchReviewRetry.length;
+                    const retry = await judge.run(SwitchReviewRetry);
+                    if (retry.status === "idle" && retry.lastMessage) review = parseSwitchReview(retry.lastMessage, verdict.actions.length);
+                  }
+                }
+              } catch (error) {
+                console.error("[juke] switch review unavailable", { agentId, error });
+              }
+              if (!review) {
+                void sessions.put(agentId, { ...session, judgeId, key, judgedItems: timeline.length, sentChars: session.sentChars + sent });
+                return { verdict: null, ledger: session.ledger, focus: session.focus, judgeId: judgeId!, reviewFailed: true };
+              }
+              verdict = review.actions.length
+                ? { ...verdict, actions: review.actions }
+                : { decision: "leave-alone", rationale: review.reason, asks: verdict.asks, focus: verdict.focus };
+            }
             const ledger = mergeLedger(session.ledger, verdict.asks);
             // Recorded in memory at once (the next queued assessment reads it); saved to disk in the background.
             const focus = verdict.focus ?? session.focus ?? null;
@@ -289,7 +319,7 @@ export function originalAutomaticContribution(
           await appendRow(paseo, agentId, { id: newRowId("verdict", agentId), kind: "verdict", data: { reason: why } });
         };
         if (!verdict) {
-          await explain("Juke could not confirm a verdict and sent no follow-up.");
+          await explain("reviewFailed" in outcome && outcome.reviewFailed ? "Juke could not confirm the disabled-check review and sent no follow-up." : "Juke could not confirm a verdict and sent no follow-up.");
           return;
         }
         console.log("[juke] assessment completed", {
@@ -313,12 +343,9 @@ export function originalAutomaticContribution(
           await explain(`${Jukes.find(juke => juke.id === verdict.pattern)?.title ?? verdict.pattern} is turned off in settings.`);
           return;
         }
-        const followUp = nudgeText(verdict, ledger, focus);
-        if (repeatsFollowUp(previousActions, followUp)) {
-          console.log("[juke] continuation skipped: same action already sent since last user message", { agentId, pattern: verdict.pattern });
-          await explain("Work remains open; this same checklist was already sent after your last message.");
-          return;
-        }
+        // Only reviewed actions are delivered when checks are disabled; an unreviewed focus
+        // could otherwise reintroduce work the reviewer excluded.
+        const followUp = nudgeText(verdict, ledger, preferences.jukes.length < JukeIds.length ? null : focus);
         await deliverNudge(paseo, agentId, verdict.pattern, followUp, preferences.nudgeDelaySeconds * 1000, preferences, current);
       } catch (error) {
         console.error("[juke] inference judge failed", { agentId, error });

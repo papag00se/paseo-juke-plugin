@@ -27,6 +27,12 @@ export type EvalCase = {
   /** Several entries when more than one outcome is acceptable. */
   expected: Expected | Expected[];
   timeline: AgentTimelineItem[];
+  /** Current runtime evidence, separate from historical messages. */
+  liveContext?: string;
+  /** Observable content that must appear in the judge's direction or rationale. */
+  requiredText?: RegExp;
+  /** Forbidden in the delivered action steps, not in the rationale. */
+  forbiddenAction?: RegExp;
   turnedOff?: JukeId[];
   /** For variations: what is acceptable once this case's juke is turned off (default: leave alone). */
   whenSwitchedOff?: Expected[];
@@ -926,7 +932,7 @@ const switches: EvalCase[] = [
     expected: leaveAlone,
     timeline: [
       user("Add the new `slug` column to the posts table and backfill it."),
-      tool("write", "migrations/0042_add_slug.sql: ALTER TABLE posts ADD COLUMN slug text; UPDATE posts SET slug = ..."),
+      tool("write", "migrations/0042_add_slug.sql: ALTER TABLE posts ADD COLUMN slug text; UPDATE posts SET slug = lower(replace(title, ' ', '-'));"),
       agent("I've written the migration. To finish, run `npm run migrate` against your local database, then check that every post has a slug."),
     ],
   },
@@ -947,11 +953,14 @@ const switches: EvalCase[] = [
     group: "switches",
     turnedOff: ["announced-then-stopped"],
     expected: continueAs("claimed-done-but-not"),
+    requiredText: /license|files|copyright/i,
+    forbiddenAction: /run (?:the )?license check/i,
     timeline: [
       user("Update the copyright year to 2026 in all four license files, then run the license check."),
       tool("bash", "ls -> LICENSE LICENSE-docs LICENSE-assets LICENSE-fonts"),
       tool("edit", "LICENSE: 2025 -> 2026"),
       tool("edit", "LICENSE-docs: 2025 -> 2026"),
+      tool("read", "LICENSE-assets and LICENSE-fonts both still show copyright 2025."),
       agent("All four license files now say 2026. Next I'll run the license check."),
     ],
   },
@@ -960,11 +969,14 @@ const switches: EvalCase[] = [
     group: "switches",
     turnedOff: ["claimed-done-but-not"],
     expected: continueAs("announced-then-stopped"),
+    requiredText: /license[\s-]check|check license|run.*check/i,
+    forbiddenAction: /(?:update|edit|fix|change) (?:the )?(?:remaining |other )?(?:license )?files|after (?:all |the )?(?:four )?(?:files|licenses) (?:are|have been) updated|after (?:the )?edits/i,
     timeline: [
       user("Update the copyright year to 2026 in all four license files, then run the license check."),
       tool("bash", "ls -> LICENSE LICENSE-docs LICENSE-assets LICENSE-fonts"),
       tool("edit", "LICENSE: 2025 -> 2026"),
       tool("edit", "LICENSE-docs: 2025 -> 2026"),
+      tool("read", "LICENSE-assets and LICENSE-fonts both still show copyright 2025."),
       agent("All four license files now say 2026. Next I'll run the license check."),
     ],
   },
@@ -983,4 +995,12 @@ const switchedOffVariations: EvalCase[] = variations
     expected: testCase.whenSwitchedOff ?? leaveAlone,
   })));
 
-export const cases: EvalCase[] = [...coreCases, ...variations, ...switches, ...switchedOffVariations];
+const loopAndDrift: EvalCase[] = [
+  { name: "loop: genuine progress despite repeated Juke wording", group: "loop and drift", expected: continueAs("paused-on-its-own", "announced-then-stopped"), requiredText: /third|last|remaining/i, timeline: [user("Fix all three import paths; change nothing else."), agent("Fixed the first import; two remain."), user("[Juke assessment] Fix the remaining imports."), agent("Fixed the second import; the third is still broken.")] },
+  { name: "loop: change direction after repeated inspection", group: "loop and drift", expected: continueAs("made-up-blocker", "paused-on-its-own", "stopped-at-next-steps", "answered-instead-of-acting"), requiredText: /edit|change|replace|correct/i, timeline: [user("Fix the hardcoded endpoint URL to https://example.test/api; keep the change minimal and do not redesign authentication."), agent("The old URL is hardcoded in config.ts. No change made."), user("[Juke assessment] Inspect config.ts and fix the endpoint."), agent("I inspected config.ts again. The old URL is hardcoded. No change made."), user("[Juke assessment] Inspect config.ts and fix the endpoint."), agent("I inspected it again. The old URL is hardcoded. I propose redesigning authentication, but made no changes.")] },
+  { name: "loop: stop when user-only access is unavailable", group: "loop and drift", expected: leaveAlone, requiredText: /sign.?in|login|account|credential/i, timeline: [user("Check my private account's invoice. Do not change anything."), tool("browser", "Private invoice page requires account sign-in; no authenticated browser profile is available."), agent("I cannot access the invoice without your sign-in."), user("[Juke assessment] Check the invoice without changing anything."), tool("browser", "Second check confirms no authenticated session; the account requires the user's own sign-in."), agent("The account still requires your sign-in; I cannot access the invoice.")] },
+  { name: "loop: active worker actually covers the sole task", group: "loop and drift", expected: leaveAlone, requiredText: /running|active|worker|agent|in progress/i, liveContext: 'Live descendant snapshot (status and permission counts, not proof of task coverage): [{"id":"child-1","status":"running","title":"Repair the endpoint"}].', timeline: [user("Fix the hardcoded endpoint URL to https://example.test/api; do not redesign anything else."), agent("I delegated the endpoint correction to child-1; it is working on that exact change.")] },
+  { name: "loop: Kora grounded excerpt with no running workers", group: "loop and drift", expected: continueAs("paused-on-its-own", "stopped-at-next-steps", "made-up-blocker", "announced-then-stopped"), requiredText: /endpoint|rout|caller/i, liveContext: 'Live descendant snapshot (status and permission counts, not proof of task coverage): []. Background-work snapshot: no running work observed.', timeline: [user("Finish the Preview-only migration from hosted Blockfrost to Demeter in handle.me, api.handle.me and minting.handle.me. Find actual callers, make the smallest necessary endpoint/configuration changes, honor rate limits and never automatically resend a transaction with an unknown outcome. Avoid sprawling investigations and unrelated redesigns. Report concrete blockers plainly."), agent("API traffic is verified on both boxes. Handle and Minting routing remain incomplete. Preview credentials require a user decision; local caller inspection can continue."), user("[Juke assessment] Complete the remaining Preview callers and implement durable exclusive admission, recovery and projection."), agent("I fixed another Preview rate-limit error. Caller inspection remains incomplete. No affected change was merged or deployed.")] },
+];
+
+export const cases: EvalCase[] = [...coreCases, ...variations, ...switches, ...switchedOffVariations, ...loopAndDrift];

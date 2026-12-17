@@ -5,7 +5,7 @@ import { DefaultJudgePrompt, JudgePromptLimit } from "./prompt";
 
 // An empty judge provider means "judge with the same provider and model as the agent being judged".
 /** Nudges in a row, with no new message from the user, before Juke stops assessing an agent. */
-export const DefaultMaxNudges = 10;
+export const DefaultMaxNudges = 100;
 
 export const preferences = defineSettings({
   id: "juke", scope: "host", version: 1,

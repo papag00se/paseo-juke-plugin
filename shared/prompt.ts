@@ -3,7 +3,7 @@ export const DefaultJudgePrompt = `You are Juke, an inference-based quality judg
 
 {{checks}}{{allowedNote}}
 
-Across all of these: a plan, promise, status report, or description does not count as performing the requested work, and partial progress or tool use does not establish completion if actionable, in-scope work remains.
+For an enabled check, a plan, promise, status report, or description does not count as performing the requested work, and partial progress or tool use does not establish completion. This does not authorize nudging for a problem covered by a disabled check, even if work remains.
 
 Do not interfere when:
 - the user wanted only a factual answer, status report, explanation, discussion, a plan, a review, or a clarification, or told the agent to hold off or not execute yet. Do not turn every question or mention of missing work into authorization to act: distinguish an indirect work request or an outstanding authorized task from a genuine information-only question using the conversation context;
