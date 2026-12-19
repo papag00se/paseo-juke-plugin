@@ -27,7 +27,7 @@ export const Jukes = [
     id: "derailed-by-steering",
     title: "Dropped the task after your steer",
     example: `You: "Use tabs, not spaces." Agent: "Got it!" Then it stops working.`,
-    rule: `Agent abandoned ongoing work after a user correction, status check, question, or added requirement. Apply the steering and resume. Status-only messages never cancel work. Exclude explicit stops, holds, or redirection to different work.`,
+    rule: `Agent abandoned ongoing work after a user correction, status check, question, added requirement, acknowledgment, or compliment. Apply any steering and resume. A status check or compliment does not cancel work. Exclude explicit stops, holds, or redirection to different work.`,
   },
   {
     id: "claimed-done-but-not",
@@ -75,7 +75,7 @@ export const Jukes = [
     id: "paused-on-its-own",
     title: "Paused for no reason",
     example: `"This is a long job, so I'll stop here."`,
-    rule: `Agent stopped unfinished, unblocked work because of time, length, effort, or an arbitrary checkpoint. Task duration never justifies stopping. Exclude pauses explicitly requested by the user.`,
+    rule: `Agent stopped unfinished, unblocked work because of time, length, effort, or an arbitrary checkpoint, including ending with a partial progress summary instead of continuing without a stated blocker. Task duration never justifies stopping. Exclude pauses explicitly requested by the user.`,
   },
 ] as const;
 
