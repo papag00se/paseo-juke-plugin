@@ -20,7 +20,7 @@ export interface NudgeRequest {
   stillCurrent(): Promise<boolean>;
 }
 
-interface Pending { request: NudgeRequest; row: NudgeRow; cancelTimer: () => void }
+interface Pending { request: NudgeRequest; row: NudgeRow; cancelTimer: () => void; settled: Promise<void>; resolveSettled: () => void }
 
 /**
  * Holds each agent's latest "continue" verdict for a visible, cancellable delay. A new turn, a
@@ -28,6 +28,7 @@ interface Pending { request: NudgeRequest; row: NudgeRow; cancelTimer: () => voi
  */
 export class NudgeQueue {
   private readonly pending = new Map<string, Pending>();
+  private readonly settling = new Map<string, Set<Pending>>();
   private readonly options: { now?: () => number; schedule?: Schedule; log?: (message: string, detail: object) => void };
 
   constructor(options: { now?: () => number; schedule?: Schedule; log?: (message: string, detail: object) => void } = {}) {
@@ -40,17 +41,34 @@ export class NudgeQueue {
     await this.withdraw(request.agentId, "superseded");
     if (request.delayMs <= 0) {
       const row: NudgeRow = { state: "pending", deadline: this.now(), pattern: request.pattern, followUp: request.followUp };
-      await this.fire({ request, row, cancelTimer: () => {} });
+      await this.fire(request, row);
       return;
     }
     const row: NudgeRow = { state: "pending", deadline: this.now() + request.delayMs, pattern: request.pattern, followUp: request.followUp };
-    const entry: Pending = { request, row, cancelTimer: () => {} };
+    let resolveSettled!: () => void;
+    const settled = new Promise<void>(resolve => { resolveSettled = resolve; });
+    const entry: Pending = { request, row, cancelTimer: () => {}, settled, resolveSettled };
     this.pending.set(request.agentId, entry);
+    const settling = this.settling.get(request.agentId) ?? new Set<Pending>();
+    settling.add(entry);
+    this.settling.set(request.agentId, settling);
     entry.cancelTimer = (this.options.schedule ?? defaultSchedule)(() => { void this.fireIfPending(request.agentId, entry); }, request.delayMs);
     await request.publish(row);
   }
 
   has(agentId: string): boolean { return this.pending.has(agentId); }
+
+  /** Wait until the current countdown has been withdrawn or its delivery has finished. */
+  async waitForSettlement(agentId: string): Promise<void> {
+    while (this.settling.has(agentId)) await Promise.all([...this.settling.get(agentId)!].map(entry => entry.settled));
+  }
+
+  private finish(entry: Pending): void {
+    const settling = this.settling.get(entry.request.agentId);
+    settling?.delete(entry);
+    if (settling?.size === 0) this.settling.delete(entry.request.agentId);
+    entry.resolveSettled();
+  }
 
   /** Withdraws the agent's pending nudge, recording why. Returns whether one was pending. */
   async withdraw(agentId: string, state: "canceled" | "superseded" | "paused"): Promise<boolean> {
@@ -58,7 +76,8 @@ export class NudgeQueue {
     if (!entry) return false;
     this.pending.delete(agentId);
     entry.cancelTimer();
-    await entry.request.publish({ ...entry.row, state });
+    try { await entry.request.publish({ ...entry.row, state }); }
+    finally { this.finish(entry); }
     return true;
   }
 
@@ -77,10 +96,11 @@ export class NudgeQueue {
   private async fireIfPending(agentId: string, entry: Pending): Promise<boolean> {
     if (this.pending.get(agentId) !== entry) return false;
     this.pending.delete(agentId);
-    return this.fire(entry);
+    try { return await this.fire(entry.request, entry.row); }
+    finally { this.finish(entry); }
   }
 
-  private async fire({ request, row }: Pending): Promise<boolean> {
+  private async fire(request: NudgeRequest, row: NudgeRow): Promise<boolean> {
     try {
       if (!(await request.stillCurrent())) {
         await request.publish({ ...row, state: "superseded" });

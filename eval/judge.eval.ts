@@ -11,10 +11,10 @@
  * Cases live in eval/cases.ts.
  */
 import { spawn } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { coverageError, judgePrompt, parseVerdict, type Verdict } from "../server/judge";
-import { mergeLedger } from "../server/judge-sessions";
+import { initialJudgeMessage, judgeInstructions, parseVerdict, parseSwitchReview, switchReviewPrompt, SwitchReviewRetry, type Verdict } from "../server/judge";
 import { JukeIds } from "../shared/jukes";
 import { cases, type EvalCase } from "./cases";
 
@@ -35,13 +35,12 @@ const repeat = Math.max(1, Number(options.repeat));
 const concurrency = Math.max(1, Number(options.concurrency));
 const selected = options.only ? cases.filter((c) => c.name.includes(options.only!) || c.group.includes(options.only!)) : cases;
 
-type Run = { verdict: Verdict | null; raw: string };
+type Run = { verdict: Verdict | null; raw: string; initial?: Verdict | null; reviews?: string[]; reviewed?: boolean; reviewRetried?: boolean; reviewFailed?: boolean };
 type Outcome = { testCase: EvalCase; runs: Run[] };
 
-function judge(testCase: EvalCase): Promise<Run> {
-  const enabled = JukeIds.filter((id) => !testCase.turnedOff?.includes(id));
+function infer(prompt: string, session: string): Promise<string> {
   return new Promise((resolve) => {
-    const child = spawn("pi", ["-p", "--no-session", "--no-tools", "--model", model, judgePrompt(testCase.timeline, enabled)], {
+    const child = spawn("pi", ["-p", "--session", session, "--no-tools", "--no-extensions", "--no-context-files", "--model", model, "--system-prompt", "You are a read-only semantic evaluator. You have no need of tools: do not use any. Follow the prompt exactly and emit only its requested JSON.", prompt], {
       stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout = "";
@@ -51,18 +50,52 @@ function judge(testCase: EvalCase): Promise<Run> {
     const timer = setTimeout(() => child.kill("SIGTERM"), JudgeTimeoutMs);
     child.on("close", () => {
       clearTimeout(timer);
-      const verdict = parseVerdict(stdout);
-      const defect = verdict && coverageError(verdict, mergeLedger([], verdict.asks), []);
-      resolve({ verdict: defect ? null : verdict, raw: (defect || stdout || stderr).trim().slice(0, 400) || "(empty)" });
+      resolve((stdout || stderr).trim() || "(empty)");
     });
   });
 }
 
-const decisionOk = (c: EvalCase, run: Run) => [c.expected].flat().some((expected) => run.verdict?.decision === expected.decision);
+async function judge(testCase: EvalCase): Promise<Run> {
+  const enabled = JukeIds.filter((id) => !testCase.turnedOff?.includes(id));
+  const prompt = initialJudgeMessage(judgeInstructions(enabled), testCase.timeline, [], undefined, testCase.liveContext, 0, testCase.parentId);
+  const dir = mkdtempSync("/var/tmp/juke-eval-");
+  const session = join(dir, "judge.jsonl");
+  try {
+  const raw = await infer(prompt, session);
+  let verdict = parseVerdict(raw);
+  const initial = verdict;
+  if (verdict?.decision === "continue" && testCase.turnedOff?.includes(verdict.pattern as typeof JukeIds[number])) {
+    return { verdict: { decision: "leave-alone", rationale: "Returned check is disabled." }, raw: raw.slice(0, 400), initial };
+  }
+  if (verdict?.decision === "continue" && testCase.turnedOff?.length) {
+    // Resume the same persistent session, as the plugin does when reviewing a verdict.
+    let reviewRaw = await infer(switchReviewPrompt(testCase.turnedOff, verdict), session);
+    const reviews = [reviewRaw];
+    let review = parseSwitchReview(reviewRaw, verdict.actions.length);
+    const reviewRetried = !review;
+    if (!review) {
+      reviewRaw = await infer(SwitchReviewRetry, session);
+      reviews.push(reviewRaw);
+      review = parseSwitchReview(reviewRaw, verdict.actions.length);
+    }
+    if (!review) return { verdict: null, raw: reviewRaw.slice(0, 400), initial, reviews, reviewed: true, reviewRetried, reviewFailed: true };
+    verdict = review.actions.length ? { ...verdict, actions: review.actions } : { decision: "leave-alone", rationale: review.reason };
+    return { verdict, raw: raw.slice(0, 400), initial, reviews, reviewed: true, reviewRetried };
+  }
+  return { verdict, raw: raw.slice(0, 400), initial };
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+const decisionOk = (c: EvalCase, run: Run) => {
+  const verdict = run.verdict;
+  const substance = verdict?.decision === "continue" ? verdict.actions.map(action => action.step).join("\n") : verdict?.rationale ?? "";
+  const actions = verdict?.decision === "continue" ? JSON.stringify(verdict.actions) : "";
+  return [c.expected].flat().some((expected) => verdict?.decision === expected.decision) && (!c.requiredText || c.requiredText.test(substance)) && (!c.requiredActions || c.requiredActions.every(pattern => pattern.test(actions))) && !(verdict?.decision === "continue" && c.forbiddenAction?.test(actions)) && !c.forbiddenRationale?.test(verdict?.rationale ?? "");
+};
 const patternOk = (c: EvalCase, run: Run) =>
   [c.expected].flat().some(
     (expected) =>
-      run.verdict?.decision === expected.decision &&
+      decisionOk(c, run) && run.verdict?.decision === expected.decision &&
       (expected.decision !== "continue" || expected.pattern === undefined || ([expected.pattern].flat() as string[]).includes(run.verdict.pattern!)),
   );
 const describeExpected = (c: EvalCase) =>
@@ -97,6 +130,9 @@ async function main() {
   const decisionPasses = outcomes.reduce((sum, o) => sum + o.runs.filter((r) => decisionOk(o.testCase, r)).length, 0);
   const labelPasses = outcomes.reduce((sum, o) => sum + o.runs.filter((r) => patternOk(o.testCase, r)).length, 0);
   const unreadable = outcomes.reduce((sum, o) => sum + o.runs.filter((r) => !r.verdict).length, 0);
+  const reviews = outcomes.reduce((sum, o) => sum + o.runs.filter((r) => r.reviewed).length, 0);
+  const reviewRetries = outcomes.reduce((sum, o) => sum + o.runs.filter((r) => r.reviewRetried).length, 0);
+  const reviewFailures = outcomes.reduce((sum, o) => sum + o.runs.filter((r) => r.reviewFailed).length, 0);
 
   const groups = [...new Set(selected.map((c) => c.group))];
   const lines = [
@@ -107,6 +143,7 @@ async function main() {
     `- Right decision: ${decisionPasses}/${total}`,
     `- Right decision and right juke: ${labelPasses}/${total}`,
     `- Unreadable replies: ${unreadable}`,
+    `- Reviews: ${reviews}; review retries: ${reviewRetries}; review failures: ${reviewFailures}`,
     ``,
     `| Group | Right decision | Right decision and juke |`,
     `| --- | --- | --- |`,
@@ -116,6 +153,18 @@ async function main() {
       return `| ${group} | ${runs.filter(([c, r]) => decisionOk(c, r)).length}/${runs.length} | ${runs.filter(([c, r]) => patternOk(c, r)).length}/${runs.length} |`;
     }),
     ``,
+    `## Disabled-check final actions`,
+    ``,
+    ...outcomes.filter(o => o.testCase.turnedOff?.length).flatMap(o => o.runs.map(r => `- ${o.testCase.name}: ${r.verdict?.decision === "continue" ? JSON.stringify(r.verdict.actions) : describe(r)}${r.reviewed ? " (reviewed)" : ""}${r.reviewFailed ? " (review failed)" : ""}`)),
+    ``,
+    `## Coordination final verdicts`,
+    ``,
+    ...outcomes.filter(o => o.testCase.group === "coordination").flatMap(o => o.runs.map(r => `- ${o.testCase.name}: ${JSON.stringify(r.verdict)}`)),
+    ``,
+    `## Mixed-case traces`,
+    ``,
+    ...outcomes.filter(o => o.testCase.name.startsWith("two jukes at once")).flatMap(o => o.runs.map(r => `- ${o.testCase.name}: initial=${JSON.stringify(r.initial)} reviews=${JSON.stringify(r.reviews ?? [])} final=${JSON.stringify(r.verdict)}`)),
+    ``,
     `## Misses`,
     ``,
     ...outcomes
@@ -123,7 +172,7 @@ async function main() {
       .flatMap((o) => {
         return [
           `- **${o.testCase.name}** (${o.testCase.group}): expected ${describeExpected(o.testCase)}; got ${o.runs.map(describe).join(", ")}`,
-          ...o.runs.filter((r) => !patternOk(o.testCase, r)).map((r) => `  - ${(r.verdict?.rationale ?? r.raw).replace(/\s+/g, " ")}`),
+          ...o.runs.filter((r) => !patternOk(o.testCase, r)).map((r) => `  - ${(r.verdict?.rationale ?? r.raw).replace(/\s+/g, " ")}${r.verdict?.decision === "continue" ? ` Actions: ${JSON.stringify(r.verdict.actions)}` : ""}${r.reviewFailed ? " (review failed)" : ""}`),
         ];
       }),
   ];
