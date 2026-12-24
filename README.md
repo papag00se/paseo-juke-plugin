@@ -36,7 +36,7 @@ A "juke" is an agent faking the end of a turn while work is still owed. Juke cat
 
 Juke leaves the agent alone when you only asked a question, asked for a plan or a status-only answer, said to hold off, asked for a checkpoint, or truly changed direction. It also stays out when the work is really done or really blocked (by your instruction, a repository rule, or something outside the agent's control, not just the agent's own caution), when only you have the answer or the access (a password, your account, a choice of approach), or when the next step is risky or out of scope (deleting, publishing, spending money).
 
-For delegated work, Juke also checks the idle parent when a child finishes and all its known descendants have stopped. It assesses their results rather than assuming that stopped agents imply unfinished work. Before judging, Juke lets Paseo's own child-finished notification reach the parent: it waits while that notification is still pending (up to 60 seconds), then gives the parent 3 seconds to start a turn, and skips the judge if it did. This check uses lifecycle events while Juke is running; it does not reconstruct missed events after a reload.
+For delegated work, Juke also checks the idle parent when a child finishes and all its known descendants have stopped. It assesses their results rather than assuming that stopped agents imply unfinished work. If Juke is still judging a descendant or waiting to send its nudge, it waits for that decision before assessing the parent's own turn or its delegation follow-up, then checks the tree again. A descendant starting or finishing also invalidates an assessment based on an older tree. This avoids repeatedly proposing and withdrawing parent nudges while the child is being resumed. Before judging, Juke lets Paseo's own child-finished notification reach the parent: it waits while that notification is still pending (up to 60 seconds), then gives the parent 3 seconds to start a turn, and skips the judge if it did. This check uses lifecycle events while Juke is running; it does not reconstruct missed events after a reload.
 
 Each juke has a switch with the same title in settings. Logs show its short id (for example `derailed-by-steering`). [Exact judging rules →](docs/REFERENCE.md)
 
@@ -48,14 +48,14 @@ Each juke has a switch with the same title in settings. Logs show its short id (
 | 🎯 Eleven jukes | Each common way an agent stops early, above |
 | 🚧 Clear boundaries | Real questions, genuine blockers and unauthorized actions are left alone |
 | ⚖️ Your choice of judge | Reuse the judged agent's model, or pick a provider, model and reasoning level |
-| 🔁 Loop protection | Stale verdicts are discarded, at most ten nudges in a row without your input (configurable), non-strict Role Orchestrator runs are skipped |
-| 🧾 Ask ledger | Requests and completion evidence survive judge rotation; nudges list each ready action and what would verify it |
+| 🔁 Loop protection | The judge considers progress and repeated behavior; stale verdicts are discarded and a configurable nudge ceiling remains as a backstop |
+| 🧾 Ask ledger | Requests and completion evidence survive judge rotation; nudges describe the focused next actions and what would verify them |
 | 💾 Cached judging | One judge session per agent receives only new turns, so the provider's prompt cache does the rest |
 | 🛡️ Strict profile | Adds a whole-ask completion check; otherwise identical. Used by Role Orchestrator roles that opt in |
 | 🎛️ Per-juke switches | Turn off any juke you don't want caught |
 | ✏️ Editable judge prompt | Save custom instructions or reset to the original prompt |
 | ⏸️ One-switch pause | Turn automatic assessments off without removing the plugin |
-| ⏳ Cancellable countdown | A nudge waits 15 seconds (configurable) in the chat with **Cancel** and **Send now**; your own message withdraws it |
+| ⏳ Cancellable countdown | A nudge waits 15 seconds (configurable) in the chat with **Cancel** and **Send now**; Cancel pauses Juke for that agent for the configured inactivity duration, while your own message withdraws it without a pause |
 | 🤫 Per-agent pause | `/juke-pause` and `/juke-resume`; a pause lifts itself after 5 minutes (configurable) with no activity from you or the agent unless you turn that off |
 
 ## How it fits

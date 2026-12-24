@@ -8,6 +8,8 @@ export const nudgeRowSchema = z.object({
   deadline: z.number(),
   pattern: z.string(),
   followUp: z.string(),
+  /** Present only when the user canceled this nudge and started a timed pause. */
+  pauseOnCancel: z.boolean().optional(),
 });
 export type NudgeRow = z.output<typeof nudgeRowSchema>;
 

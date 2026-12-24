@@ -2,8 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { setImmediate } from "node:timers/promises";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
 registerHooks({ resolve(specifier, context, next) {
@@ -16,32 +15,47 @@ registerHooks({ resolve(specifier, context, next) {
 const { default: contribute } = await import("../index.server.ts");
 const { DefaultJudgePrompt, JudgePromptLimit } = await import("../shared/prompt.ts");
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
+// Session writes are intentionally asynchronous; wait for the process to drain them before cleanup.
+const testHomes = new Set();
+process.once("exit", () => { for (const home of testHomes) rmSync(home, { recursive: true, force: true }); });
 const actions = [{ item: "Take a throughput measurement", step: "Time the two queued jobs together.", verify: "Record the start and finish of both jobs." }];
 const continueAs = pattern => ({ status: "idle", lastMessage: JSON.stringify({ decision: "continue", pattern, rationale: "Work remains", actions, asks: actions.map(({ item }) => ({ item, status: "open" })) }) });
 const verdict = continueAs("announced-then-stopped");
+const reviewOf = (items, reason = "Independent enabled work") => ({ status: "idle", lastMessage: JSON.stringify({ actions: items, reason }) });
 
-function setup(t, { enabled = true, judgeValues = {}, preparation, judgement, result = verdict, timelineError, fullTimeline = [{ type: "user_message", text: "Finish the work." }] } = {}) {
+function setup(t, { enabled = true, judgeValues = {}, agentLabels = {}, preparation, judgement, result = verdict, reviewResult, reviewRetryResult, timelineError, fullTimeline = [{ type: "user_message", text: "Finish the work." }] } = {}) {
   // Judge sessions and profiles live under PASEO_HOME; never touch the real one, and start each test clean.
-  process.env.PASEO_HOME = mkdtempSync(join(tmpdir(), "juke-settings-test-"));
-  const hooks = new Map(), handlers = new Map(), created = [], sent = [], archived = [], registered = [], rows = [];
+  const home = mkdtempSync("/var/tmp/juke-settings-test-");
+  testHomes.add(home);
+  process.env.PASEO_HOME = home;
+  const hooks = new Map(), handlers = new Map(), created = [], sent = [], archived = [], registered = [], rows = [], prompts = [];
+  let currentResult = result, currentReviewResult = reviewResult;
   // Revisions are content-addressed, not monotonic: false → true restores the
   // original revision. Subscribers must still invalidate the old assessment.
   // These assessment tests send at once; the countdown has its own tests below.
   let state = { status: "ready", values: { enabled, judgeProvider: "", judgeModel: "", judgeThinkingOptionId: null, disabledJukes: [], nudgeDelaySeconds: 0, maxConsecutiveNudges: 10, pauseAutoResume: true, pauseAutoResumeMinutes: 5, ...judgeValues }, revision: String(enabled) };
   const listeners = new Set();
   t.mock.method(console, "log", () => {});
-  const agent = { id: "original", workspaceId: "workspace", provider: "test", model: "test-model", labels: {} };
+  const agent = { id: "original", workspaceId: "workspace", provider: "test", model: "test-model", labels: agentLabels };
   const paseo = {
     agents: { list: async () => ({ entries: [{ agent }], pageInfo: { hasMore: false } }), ref: id => ({
       refresh: async () => { if (preparation) await preparation.promise; return { agent }; },
       send: async message => { sent.push({ id, message }); },
       timeline: { refetch: async () => { if (timelineError) throw new Error("history unavailable"); return { entries: fullTimeline.map(item => ({ item })), hasOlder: false }; }, append: async row => { rows.push(row); } },
       archive: async () => { archived.push(id); },
-      run: async () => judgement ? judgement.promise : result,
+      run: async message => {
+        prompts.push(message);
+        if (message.startsWith("Your review was not one valid JSON object")) return reviewRetryResult ?? currentReviewResult;
+        if (message.startsWith("Review the proposed actions")) {
+          if (currentReviewResult instanceof Error) throw currentReviewResult;
+          return currentReviewResult ?? reviewOf(JSON.parse(currentResult.lastMessage).actions.map((action, source) => ({ ...action, source })) );
+        }
+        return judgement ? judgement.promise : currentResult;
+      },
     }) },
     workspaces: { ref: () => ({ agents: { create: async options => {
       created.push(options);
-      return { id: "judge", waitForFinish: async () => judgement ? judgement.promise : result, send: async () => {} };
+      return { id: "judge", waitForFinish: async () => judgement ? judgement.promise : currentResult, send: async () => {} };
     } } }) },
   };
   const stop = contribute({
@@ -50,7 +64,10 @@ function setup(t, { enabled = true, judgeValues = {}, preparation, judgement, re
     handle: (contract, handler) => { handlers.set(contract.name, handler); },
   });
   t.after(stop);
-  return { created, sent, archived, registered, rows, stop,
+  return { created, sent, archived, registered, rows, prompts, stop,
+    session: () => JSON.parse(readFileSync(join(home, "plugin-data", "juke-sessions.json"), "utf8")).original,
+    setResult(value) { currentResult = value; },
+    setReviewResult(value) { currentReviewResult = value; },
     rpc: (name, input) => handlers.get(name)(input, { paseo }),
     startTurn() { hooks.get("agent.turn.before")({ agent }, { paseo }); },
     setValues(values) { state = { ...state, values: { ...state.values, ...values }, revision: JSON.stringify(values) }; for (const listener of listeners) listener(state); },
@@ -67,7 +84,7 @@ function setup(t, { enabled = true, judgeValues = {}, preparation, judgement, re
 test("native settings preserve automatic assessment by default; enabled runs still reuse the original model", async t => {
   const h = setup(t); await h.fire();
   assert.equal(h.registered[0].scope, "host");
-  assert.deepEqual(h.registered[0].schema.parse({}), { enabled: true, judgePrompt: DefaultJudgePrompt, judgeProvider: "", judgeModel: "", judgeThinkingOptionId: null, disabledJukes: [], nudgeDelaySeconds: 15, maxConsecutiveNudges: 10, pauseAutoResume: true, pauseAutoResumeMinutes: 5 });
+  assert.deepEqual(h.registered[0].schema.parse({}), { enabled: true, judgePrompt: DefaultJudgePrompt, judgeProvider: "", judgeModel: "", judgeThinkingOptionId: null, disabledJukes: [], nudgeDelaySeconds: 15, maxConsecutiveNudges: 100, pauseAutoResume: true, pauseAutoResumeMinutes: 5 });
   assert.deepEqual(h.registered[0].schema.parse({ enabled: false }).enabled, false);
   assert.equal(h.created.length, 1);
   assert.equal(h.created[0].config.provider, "test/test-model");
@@ -116,6 +133,11 @@ test("the judge receives older directions from full history, not only the hook's
   assert.match(h.created[0].prompt, /Finish every ownership-plan item/);
   assert.match(h.created[0].prompt, /User-message labels still do not establish human authorship/);
   assert.match(h.created[0].prompt, /Do not assume a single blocked subtask completes or blocks the entire user goal/);
+  assert.match(h.created[0].prompt, /identifies no parent for the assessed agent/);
+  const delegated = setup(t, { agentLabels: { "paseo.parent-agent-id": "real-parent" } });
+  await delegated.fire();
+  assert.match(delegated.created[0].prompt, /assessed agent's parent as "real-parent"/);
+  assert.doesNotMatch(delegated.created[0].prompt, /identifies no parent for the assessed agent/);
 });
 
 test("a history fetch failure is reported and does not judge a partial timeline", async t => {
@@ -171,6 +193,75 @@ test("an enabled continuation sends each ready action and its verification, not 
   assert.deepEqual(h.sent, [{ id: "original", message: "[Juke assessment] 1. Take a throughput measurement: Time the two queued jobs together.\n   Verify: Record the start and finish of both jobs.\n2. Check output count: Count the output files.\n   Verify: Each job produced one file." }]);
 });
 
+test("disabled-check review delivers independent rewrites and fails closed on invalid or unavailable reviews", async t => {
+  t.mock.method(console, "error", () => {});
+  const mixed = { status: "idle", lastMessage: JSON.stringify({ decision: "continue", pattern: "paused-on-its-own", rationale: "Distinct work", actions: [
+    { item: "Disabled task", step: "Run the disabled task", verify: "Disabled result" },
+    { item: "Enabled task", step: "Complete the enabled task", verify: "Enabled result" },
+  ] }) };
+  for (const [reviewResult, expected] of [
+    [reviewOf([{ source: 1, item: "Enabled task", step: "Complete the enabled task", verify: "Enabled result" }]), "enabled"],
+    [reviewOf([], "Both actions concern a disabled stop."), "none"],
+    [reviewOf([{ source: 99, item: "Bad", step: "Bad", verify: "Bad" }]), "failure"],
+    [{ status: "idle", lastMessage: '{"actions":[],"reason":"yes"} Correction: {"actions":[],"reason":"no"}' }, "failure"],
+    [new Error("unavailable"), "failure"],
+  ]) {
+    const h = setup(t, { judgeValues: { disabledJukes: ["handed-work-back"] }, result: mixed, reviewResult });
+    await h.fire();
+    if (expected === "enabled") {
+      assert.equal(h.sent.length, 1);
+      assert.match(h.sent[0].message, /Complete the enabled task/);
+      assert.doesNotMatch(h.sent[0].message, /disabled task/i);
+    } else {
+      assert.equal(h.sent.length, 0);
+      assert.match(h.rows.at(-1).data.reason, expected === "failure" ? /could not confirm the disabled-check review/ : /Both actions/);
+    }
+    h.stop();
+  }
+});
+
+test("review can preserve enabled work from one mixed proposed action", async t => {
+  const mixed = { status: "idle", lastMessage: JSON.stringify({ decision: "continue", pattern: "announced-then-stopped", rationale: "Check promised", actions: [{ item: "Edit and check", step: "After editing the files, run the check.", verify: "The check result is recorded." }] }) };
+  const h = setup(t, { judgeValues: { disabledJukes: ["claimed-done-but-not"] }, result: mixed, reviewResult: reviewOf([{ source: 0, item: "Run the check", step: "Run the check now.", verify: "Record the result." }]) });
+  await h.fire();
+  assert.equal(h.sent.length, 1);
+  assert.match(h.sent[0].message, /Run the check now/);
+  assert.doesNotMatch(h.sent[0].message, /edit/i);
+});
+
+test("a malformed review may be corrected once before delivery", async t => {
+  const h = setup(t, { judgeValues: { disabledJukes: ["handed-work-back"] }, reviewResult: { status: "idle", lastMessage: "not JSON" }, reviewRetryResult: reviewOf([{ ...actions[0], source: 0 }]) });
+  await h.fire();
+  assert.equal(h.sent.length, 1);
+  assert.equal(h.prompts.length, 2);
+});
+
+test("an unavailable review does not commit ledger changes and the next assessment can recover", async t => {
+  t.mock.method(console, "error", () => {});
+  const timeline = [{ type: "user_message", text: "Finish the work." }];
+  const proposed = { status: "idle", lastMessage: JSON.stringify({ ...JSON.parse(verdict.lastMessage), asks: [{ item: "unconfirmed change", status: "done", evidence: "not verified" }] }) };
+  const h = setup(t, { fullTimeline: timeline, judgeValues: { disabledJukes: ["handed-work-back"] }, result: proposed, reviewResult: new Error("unavailable") });
+  await h.fire();
+  assert.equal(h.sent.length, 0);
+  const failed = h.session();
+  assert.equal(failed.judgeId, "judge");
+  assert.equal(failed.judgedItems, 1);
+  assert.equal(failed.sentChars, h.created[0].prompt.length + h.prompts[0].length);
+  assert.deepEqual(failed.ledger, []);
+  h.setReviewResult(reviewOf([{ ...actions[0], source: 0 }]));
+  h.setResult(verdict);
+  timeline.push({ type: "assistant_message", text: "New evidence." });
+  await h.fire();
+  assert.equal(h.created.length, 1);
+  assert.equal(h.sent.length, 1);
+  assert.match(h.prompts.at(-2), /New evidence/);
+  assert.doesNotMatch(h.prompts.at(-2), /unconfirmed change/);
+  const recovered = h.session();
+  assert.equal(recovered.judgedItems, 2);
+  assert.equal(recovered.sentChars, failed.sentChars + h.prompts.at(-2).length + h.prompts.at(-1).length);
+  assert.ok(recovered.ledger.every(item => item.item !== "unconfirmed change"));
+});
+
 test("an unreadable verdict is reported after retry without assigning work", async t => {
   t.mock.method(console, "error", () => {});
   const h = setup(t, { result: { status: "idle", lastMessage: "not a verdict" } });
@@ -178,6 +269,67 @@ test("an unreadable verdict is reported after retry without assigning work", asy
   assert.deepEqual(h.sent, []);
   assert.deepEqual(h.archived, ["judge"]);
   assert.equal(h.rows.find(row => row.kind === "verdict")?.data.reason, "Juke could not confirm a verdict and sent no follow-up.");
+});
+
+test("an invalid verdict preserves the judge position without accepting its ledger or sending a nudge", async t => {
+  t.mock.method(console, "error", () => {});
+  const timeline = [{ type: "user_message", text: "Do the requested work." }];
+  const h = setup(t, { fullTimeline: timeline, result: { status: "idle", lastMessage: '{"decision":"invalid","asks":[{"item":"fabricated","status":"done","evidence":"fake"}]}' } });
+  await h.fire();
+  assert.equal(h.created.length, 1);
+  assert.equal(h.sent.length, 0);
+  assert.equal(h.prompts.length, 1); // correction after the invalid first verdict
+  h.setResult(verdict);
+  timeline.push({ type: "assistant_message", text: "A new result arrived." });
+  await h.fire();
+  assert.equal(h.created.length, 1, "reuse the judge instead of creating an orphan");
+  assert.equal(h.sent.length, 1);
+  const next = h.prompts.at(-1);
+  assert.match(next, /A new result arrived/);
+  assert.doesNotMatch(next, /Do the requested work/);
+  assert.doesNotMatch(next, /fabricated/);
+});
+
+test("progress continues beyond the old default, while a judged exhausted loop stops", async t => {
+  const timeline = [{ type: "user_message", text: "Fix all twelve imports." }];
+  const h = setup(t, { fullTimeline: timeline, judgeValues: { maxConsecutiveNudges: 100 } });
+  for (let i = 0; i < 11; i++) {
+    timeline.push({ type: "assistant_message", text: `Fixed import ${i + 1}.` });
+    await h.fire();
+    assert.equal(h.sent.length, i + 1);
+    timeline.push({ type: "user_message", text: h.sent.at(-1).message });
+  }
+  timeline.push({ type: "assistant_message", text: "The final import requires unavailable user credentials; both authorized options failed." });
+  h.setResult({ status: "idle", lastMessage: JSON.stringify({ decision: "leave-alone", rationale: "Both authorized options failed; user credentials are required." }) });
+  await h.fire();
+  assert.equal(h.sent.length, 11);
+  assert.match(h.rows.at(-1).data.reason, /credentials/);
+  assert.match(h.prompts.at(-1), /authorized options failed/);
+});
+
+test("the configured emergency ceiling stops further inference and resets on a user message", async t => {
+  const timeline = [{ type: "user_message", text: "Finish the work." }];
+  const h = setup(t, { fullTimeline: timeline, judgeValues: { maxConsecutiveNudges: 2 } });
+  for (let i = 0; i < 2; i++) {
+    await h.fire();
+    timeline.push({ type: "user_message", text: h.sent.at(-1).message });
+    timeline.push({ type: "assistant_message", text: `Progress ${i + 1}.` });
+  }
+  await h.fire();
+  assert.equal(h.sent.length, 2);
+  assert.equal(h.prompts.length, 1, "ceiling stops before another inference");
+  assert.match(h.rows.at(-1).data.reason, /2 nudges in a row/);
+  timeline.push({ type: "user_message", text: "Please continue." });
+  await h.fire();
+  assert.equal(h.sent.length, 3);
+});
+
+test("a valid continuation is not suppressed just because its wording was sent before", async t => {
+  const previous = "[Juke assessment] 1. Take a throughput measurement: Time the two queued jobs together.\n   Verify: Record the start and finish of both jobs.";
+  const h = setup(t, { fullTimeline: [{ type: "user_message", text: "Finish the work." }, { type: "user_message", text: previous }, { type: "assistant_message", text: "I made partial progress; the work remains." }] });
+  await h.fire();
+  assert.equal(h.sent.length, 1);
+  assert.equal(h.sent[0].message, previous);
 });
 
 test("with every juke turned off, no judge runs", async t => {

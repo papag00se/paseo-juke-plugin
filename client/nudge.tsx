@@ -39,11 +39,12 @@ export function NudgeItem({ agentId, item, theme }: PluginTimelineItemProps<Nudg
   const stale = pending && now - row.deadline > STALE_AFTER_MS;
   const act = (action: () => Promise<unknown>) => { setBusy(true); void action().finally(() => setBusy(false)); };
   const muted = { color: theme.colors.foregroundMuted, fontSize: 13 };
-  const title = row.state !== "pending" ? OUTCOME[row.state] : stale ? "Juke nudge expired" : remaining > 0 ? `Juke will nudge in ${remaining}s` : "Juke is sending its nudge…";
+  const title = row.state === "canceled" && row.pauseOnCancel ? "Juke nudge canceled; Juke paused for this agent" : row.state !== "pending" ? OUTCOME[row.state] : stale ? "Juke nudge expired" : remaining > 0 ? `Juke will nudge in ${remaining}s` : "Juke is sending its nudge…";
 
   return <View style={{ gap: 6, borderWidth: 1, borderColor: theme.colors.border, borderRadius: 10, padding: 10, backgroundColor: theme.colors.surface1 }}>
     <Text selectable style={{ color: theme.colors.foreground, fontWeight: "600" }}>{title}</Text>
     <Text selectable style={muted}>{patternTitle(row.pattern)}: {row.followUp}</Text>
+    {row.state === "canceled" && row.pauseOnCancel ? <Text selectable style={muted}>Resumes after the configured pause time without activity, or use /juke-resume.</Text> : null}
     {pending && !stale ? <View style={{ flexDirection: "row", gap: 8 }}>
       <Pressable accessibilityRole="button" disabled={busy} onPress={() => act(() => cancel({ agentId }))}
         style={{ paddingHorizontal: 12, paddingVertical: 6, borderRadius: 8, borderWidth: 1, borderColor: theme.colors.border, backgroundColor: theme.colors.surface2 }}>

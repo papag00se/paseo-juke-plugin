@@ -14,7 +14,6 @@ import { cancelNudge, pauseAgent, resumeAgent, sendNudgeNow, type NudgeRow, type
 import { NudgeQueue, PauseBook } from "./server/nudges";
 import {
   recentFollowUps,
-  repeatsFollowUp,
   initialJudgeMessage,
   JukeFollowUpPrefix,
   judgeInstructions,
@@ -22,7 +21,9 @@ import {
   judgeLabels,
   nextJudgeMessage,
   parseVerdict,
-  coverageError,
+  parseSwitchReview,
+  switchReviewPrompt,
+  SwitchReviewRetry,
   nudgeText,
   permitsJudgeSelection,
   UnfinishedAsk,
@@ -73,7 +74,9 @@ export function originalAutomaticContribution(
   const delegationVersion = new Map<string, number>();
   const pendingParents = new Map<string, { event: PluginHookEvents["agent.turn.after"]; context: PluginHookContext }>();
   const activeParents = new Set<string>();
+  const deferredParents = new Map<string, object>();
   const seenChildTurns = new Set<string>();
+  const settlingTurns = new Map<string, Promise<void>>();
   let stopped = false;
   const sessions = new JudgeSessions();
   // Persistent judges outlive a reload; their own turns must never be judged.
@@ -84,7 +87,13 @@ export function originalAutomaticContribution(
     paseo.agents.ref(agentId).timeline.append({ type: "plugin", id: row.id, kind: row.kind, version: 1, data: row.data })
       .then(() => undefined, error => console.error("[juke] failed to show timeline row", { agentId, error }));
 
-  server.handle(cancelNudge, async ({ agentId }) => ({ canceled: await nudges.withdraw(agentId, "canceled") }));
+  server.handle(cancelNudge, async ({ agentId }) => {
+    if (!nudges.has(agentId)) return { canceled: false };
+    // Cancel means the user wants this agent left alone, not just this one follow-up discarded.
+    // Record the pause before withdrawing so no concurrent assessment can send another nudge.
+    pauses.pause(agentId, true);
+    return { canceled: await nudges.withdraw(agentId, "canceled", true) };
+  });
   server.handle(sendNudgeNow, async ({ agentId }) => ({ sent: await nudges.sendNow(agentId) }));
   server.handle(pauseAgent, async ({ agentId }, { paseo }) => {
     pauses.pause(agentId);
@@ -136,12 +145,13 @@ export function originalAutomaticContribution(
   // Only the fields assessment reads, so a delegation review can stand in for a turn-ended event.
   type AssessedTurn = { agent: Pick<PluginHookEvents["agent.turn.after"]["agent"], "id" | "workspaceId" | "provider">; turnId: string | null };
   type DelegationReview = { evidence: string; stillCurrent: () => Promise<boolean>; timeline: AgentTimelineItem[]; resolved: ResolvedProfile | null };
-  const assess = (event: AssessedTurn, { paseo }: PluginHookContext, delegation?: DelegationReview) => {
+  const assess = (event: AssessedTurn, context: PluginHookContext, delegation?: DelegationReview): Promise<void> => {
+    const { paseo } = context;
     const generation = advance(event.agent.id);
     const endedAt = Date.now();
     // Inference can outlive the lifecycle hook deadline, so keep it detached after recording
     // the current generation. The generation check is staleness protection, not a judgement.
-    void (async () => {
+    return (async () => {
       const agentId = event.agent.id;
       try {
         const preferences = await readSettings();
@@ -156,9 +166,14 @@ export function originalAutomaticContribution(
           // Role Orchestrator owns its runs; only its strict-profile agents are judged here.
           if (await isRoleOrchestrated(paseo, snapshot?.agent)) return;
         }
+        let observedDelegation: number | undefined;
+        const delegationChanged = () => observedDelegation !== undefined && (delegationVersion.get(agentId) ?? 0) !== observedDelegation;
+        const retryChangedDelegation = async () => {
+          if (!delegation && !stopped && generationByAgentId.get(agentId) === generation && delegationChanged()) await assess(event, context);
+        };
         const current = async () => {
           const next = await readSettings();
-          return !stopped && next.enabled && next.revision === preferences.revision && generationByAgentId.get(agentId) === generation && (!delegation || await delegation.stillCurrent());
+          return !stopped && next.enabled && next.revision === preferences.revision && !pauses.isPaused(agentId, next.autoResume) && generationByAgentId.get(agentId) === generation && (observedDelegation === undefined || (delegationVersion.get(agentId) ?? 0) === observedDelegation) && (!delegation || await delegation.stillCurrent());
         };
         if (pauses.isPaused(agentId, preferences.autoResume)) {
           console.log("[juke] assessment skipped: paused with /juke-pause", { agentId });
@@ -185,7 +200,7 @@ export function originalAutomaticContribution(
         // complete canonical history so earlier user direction is never silently dropped.
         const timeline = delegation ? delegation.timeline : await parentTimeline(paseo, agentId);
         if (!(await current())) return;
-        // Keep the user-configured total budget, separately from the no-repeat rule for one action.
+        // A hard user-configured runaway ceiling, independent of semantic progress judgment.
         const previousActions = recentFollowUps(timeline);
         if (previousActions.length >= preferences.maxConsecutiveNudges) {
           console.log("[juke] assessment skipped: follow-up limit reached", { agentId, limit: preferences.maxConsecutiveNudges });
@@ -199,10 +214,24 @@ export function originalAutomaticContribution(
         const key = JSON.stringify([selection, thinking, instructions]);
         // Running subagents and background work are evidence of in-flight work. An unreadable source is
         // said so, never guessed.
-        const descendants = await descendantSnapshot(paseo, agentId, ownJudgeIds).catch((error) => {
-          console.error("[juke] descendant snapshot unavailable", { agentId, error });
-          return null;
-        });
+        let descendants: Awaited<ReturnType<typeof descendantSnapshot>> | null;
+        for (;;) {
+          const version = delegationVersion.get(agentId) ?? 0;
+          descendants = await descendantSnapshot(paseo, agentId, ownJudgeIds).catch((error) => {
+            console.error("[juke] descendant snapshot unavailable", { agentId, error });
+            return null;
+          });
+          if (!(await current())) return;
+          const unsettled = (descendants ?? []).flatMap(child => { const turn = settlingTurns.get(child.id); return turn ? [turn] : []; });
+          if (unsettled.length) {
+            await Promise.all(unsettled);
+            if (!(await current())) return;
+            continue;
+          }
+          if ((delegationVersion.get(agentId) ?? 0) !== version) continue;
+          observedDelegation = version;
+          break;
+        }
         const background = await backgroundEvidence([agentId, ...(descendants ?? []).map((agent) => agent.id)], endedAt);
         const liveContext = [
           descendants ? `Live descendant snapshot (status and permission counts, not proof of task coverage): ${JSON.stringify(descendants)}` : "Live descendant snapshot: unavailable.",
@@ -261,17 +290,51 @@ export function originalAutomaticContribution(
               return null;
             }
             let verdict: Verdict | null = parseVerdict(result.lastMessage);
-            const problem = (v: Verdict | null) => v ? coverageError(v, mergeLedger(session.ledger, v.asks), session.ledger) : "Invalid verdict shape: check required fields, including source and basis on every waiting row.";
-            const defect = problem(verdict);
+            const defect = verdict ? null : "Invalid verdict shape.";
             if (defect) {
               console.error("[juke] incomplete verdict, retrying", { agentId });
-              const correction = `${verdictRetryPrompt(checks.includes("talked-itself-out"))}\n${defect}`;
+              const correction = `${verdictRetryPrompt()}\n${defect}`;
               const retry = await judge.run(correction);
               sent += correction.length;
               verdict = retry.status === "idle" && retry.lastMessage ? parseVerdict(retry.lastMessage) : null;
-              if (problem(verdict)) verdict = null;
             }
-            if (!verdict) return { verdict: null, ledger: session.ledger, focus: session.focus, judgeId: judgeId! };
+            if (!verdict) {
+              // The judge received this conversation even though its verdict was invalid. Preserve
+              // its position and accounting without accepting any unconfirmed ledger changes.
+              void sessions.put(agentId, { ...session, judgeId, key, judgedItems: timeline.length, sentChars: session.sentChars + sent });
+              return { verdict: null, ledger: session.ledger, focus: session.focus, judgeId: judgeId! };
+            }
+            const disabled = JukeIds.filter(id => !preferences.jukes.includes(id));
+            if (verdict.decision === "continue" && disabled.length && !disabled.includes(verdict.pattern as JukeId)) {
+              const prompt = switchReviewPrompt(disabled, verdict);
+              sent += prompt.length;
+              let review: ReturnType<typeof parseSwitchReview> = null;
+              try {
+                const reply = await judge.run(prompt);
+                if (reply.status === "idle" && reply.lastMessage) {
+                  review = parseSwitchReview(reply.lastMessage, verdict.actions.length);
+                  if (!review) {
+                    sent += SwitchReviewRetry.length;
+                    const retry = await judge.run(SwitchReviewRetry);
+                    if (retry.status === "idle" && retry.lastMessage) review = parseSwitchReview(retry.lastMessage, verdict.actions.length);
+                  }
+                }
+              } catch (error) {
+                console.error("[juke] switch review unavailable", { agentId, error });
+              }
+              if (!review) {
+                void sessions.put(agentId, { ...session, judgeId, key, judgedItems: timeline.length, sentChars: session.sentChars + sent });
+                return { verdict: null, ledger: session.ledger, focus: session.focus, judgeId: judgeId!, reviewFailed: true };
+              }
+              verdict = review.actions.length
+                ? { ...verdict, actions: review.actions }
+                : { decision: "leave-alone", rationale: review.reason, asks: verdict.asks, focus: verdict.focus };
+            }
+            if (!(await current())) {
+              // The judge saw this evidence, but its stale verdict must not alter the ledger or focus.
+              void sessions.put(agentId, { ...session, judgeId, key, judgedItems: timeline.length, sentChars: session.sentChars + sent });
+              return null;
+            }
             const ledger = mergeLedger(session.ledger, verdict.asks);
             // Recorded in memory at once (the next queued assessment reads it); saved to disk in the background.
             const focus = verdict.focus ?? session.focus ?? null;
@@ -282,14 +345,14 @@ export function originalAutomaticContribution(
             await judge.archive().catch(() => undefined);
           }
         });
-        if (!outcome) return;
+        if (!outcome) { await retryChangedDelegation(); return; }
         const { verdict, ledger, focus, judgeId } = outcome;
         const explain = async (why: string) => {
           if (!(await current())) { console.log("[juke] reason line skipped: assessment superseded", { agentId }); return; }
           await appendRow(paseo, agentId, { id: newRowId("verdict", agentId), kind: "verdict", data: { reason: why } });
         };
         if (!verdict) {
-          await explain("Juke could not confirm a verdict and sent no follow-up.");
+          await explain("reviewFailed" in outcome && outcome.reviewFailed ? "Juke could not confirm the disabled-check review and sent no follow-up." : "Juke could not confirm a verdict and sent no follow-up.");
           return;
         }
         console.log("[juke] assessment completed", {
@@ -304,8 +367,12 @@ export function originalAutomaticContribution(
           nowAsks: ledger.filter(ask => ask.status === "open" && (ask.priority ?? "now") === "now").length,
           focus,
         });
-        if (verdict.decision !== "continue") { await explain(oneLine(verdict.rationale)); return; }
-        if (!(await current())) return;
+        if (verdict.decision !== "continue") {
+          if (!(await current())) await retryChangedDelegation();
+          else await explain(oneLine(verdict.rationale));
+          return;
+        }
+        if (!(await current())) { await retryChangedDelegation(); return; }
         // The judge is told which jukes are off; this enforces the user's choice if it strays.
         const allowed = strict ? [...preferences.jukes, UnfinishedAsk] : delegation ? ["abandoned-after-delegation"] : preferences.jukes;
         if (!(allowed as readonly string[]).includes(verdict.pattern)) {
@@ -313,13 +380,14 @@ export function originalAutomaticContribution(
           await explain(`${Jukes.find(juke => juke.id === verdict.pattern)?.title ?? verdict.pattern} is turned off in settings.`);
           return;
         }
-        const followUp = nudgeText(verdict, ledger, focus);
-        if (repeatsFollowUp(previousActions, followUp)) {
-          console.log("[juke] continuation skipped: same action already sent since last user message", { agentId, pattern: verdict.pattern });
-          await explain("Work remains open; this same checklist was already sent after your last message.");
-          return;
-        }
+        // Only reviewed actions are delivered when checks are disabled; an unreviewed focus
+        // could otherwise reintroduce work the reviewer excluded.
+        const followUp = nudgeText(verdict, ledger, preferences.jukes.length < JukeIds.length ? null : focus);
         await deliverNudge(paseo, agentId, verdict.pattern, followUp, preferences.nudgeDelaySeconds * 1000, preferences, current);
+        if (!delegation) {
+          await nudges.waitForSettlement(agentId);
+          await retryChangedDelegation();
+        }
       } catch (error) {
         console.error("[juke] inference judge failed", { agentId, error });
       }
@@ -358,6 +426,20 @@ export function originalAutomaticContribution(
           if (!preferences.enabled || (!strict && !preferences.jukes.includes("abandoned-after-delegation"))) continue;
           const tree = await idleDelegation(pending.context.paseo, parentId);
           if (!tree || (!strict && await isRoleOrchestrated(pending.context.paseo, tree.parent))) continue;
+          // An idle descendant can still have a judge or nudge countdown in flight. Defer this
+          // review without holding the parent queue, then recheck the complete tree and versions.
+          const unsettled = [parentId, ...tree.children.map(child => child.id)].flatMap(id => { const turn = settlingTurns.get(id); return turn ? [turn] : []; });
+          if (unsettled.length) {
+            const token = {};
+            deferredParents.set(parentId, token);
+            const parentGeneration = generationByAgentId.get(parentId) ?? 0;
+            void Promise.all(unsettled).then(() => {
+              if (deferredParents.get(parentId) !== token) return;
+              deferredParents.delete(parentId);
+              if (!stopped && delegationVersion.get(parentId) === version && (generationByAgentId.get(parentId) ?? 0) === parentGeneration) reviewParent(pending.event, pending.context, parentId);
+            }).catch(error => console.error("[juke] failed to settle child assessments", { parentId, error }));
+            continue;
+          }
           // Paseo's own child-finished notification normally resumes an idle parent within seconds.
           // Judge only if it did not, so a judge is never spent on a parent about to resume itself.
           const parentGeneration = generationByAgentId.get(parentId) ?? 0;
@@ -408,6 +490,10 @@ export function originalAutomaticContribution(
     // A turn ending anywhere below an agent is activity for its pause. Touch before any review runs.
     pauses.noteTurnEnd(event.agent.id);
     if (event.agent.parentAgentId) pauses.noteTurnEnd(event.agent.parentAgentId);
+    const assessment = event.outcome.kind === "completed" ? assess(event, context) : Promise.resolve();
+    const settled = assessment.then(() => nudges.waitForSettlement(event.agent.id));
+    settlingTurns.set(event.agent.id, settled);
+    void settled.finally(() => { if (settlingTurns.get(event.agent.id) === settled) settlingTurns.delete(event.agent.id); });
     const key = event.turnId && `${event.agent.id}:${event.turnId}`;
     if (!key || !seenChildTurns.has(key)) {
       if (event.agent.parentAgentId && key) {
@@ -428,8 +514,6 @@ export function originalAutomaticContribution(
         })().catch(error => console.error("[juke] failed to inspect delegation ancestry", error));
       }
     }
-    if (event.outcome.kind !== "completed") return;
-    assess(event, context);
   });
 
   return () => {
